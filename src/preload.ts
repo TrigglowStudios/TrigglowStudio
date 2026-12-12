@@ -36,6 +36,7 @@ if (ipcRenderer.sendSync('shell:is-local', location.href) === true) {
     clipToastUrl: () => ipcRenderer.invoke('shell:clip-toast-url'),
     obsStreamSetup: (req: { server: string; key: string }) => ipcRenderer.invoke('shell:obs-stream-setup', req),
     obsVideoFit: (req: { maxLines: number; maxFps: number }) => ipcRenderer.invoke('shell:obs-video-fit', req),
+    obsPrivateVoice: (req: { url: string }) => ipcRenderer.invoke('shell:obs-private-voice', req),
     setPrefs: (prefs: { engine?: 'obs' | 'studio'; closeToTray?: boolean; openObsOnLaunch?: boolean; lolDetect?: boolean; openAtLogin?: boolean; clipEnabled?: boolean; clipHotkey?: string; clipSeconds?: number; autoHighlights?: 'off' | 'low' | 'medium' | 'high'; controlHotkeys?: Record<string, string>; autoUpdate?: boolean; clipUploadMode?: 'now' | 'after_stream'; clipQuality?: 'source' | '1080p' | '720p'; clipVisibility?: 'private' | 'unlisted' | 'public'; clipTitle?: string; clipAnnounce?: boolean; clipAnnounceText?: string; gameHighlights?: boolean; gameHighlightsDir?: string }) => ipcRenderer.invoke('shell:set-prefs', prefs),
     openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
     // Synchronous so i18n.js can paint the first frame in the app's language (no flash of the OS one).
