@@ -4,6 +4,11 @@ All notable changes to the Trigglow Studio desktop app are documented in this fi
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
+### Added
+- "Only I hear it" for alerts: the app adds a voice-only source ("Trigglow Private Voice") to OBS set to "Monitor only" and in every scene, so an alert's voice plays on your headphones and never on stream. Each time it connects to OBS (and when you add a scene or switch scene collection) it checks the source is still private. Turn it on from the alert editor inside the app.
+
 ## [1.0.0] - 2026-11-17
 
 ### Added

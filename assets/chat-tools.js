@@ -66,6 +66,14 @@ if (shell) {
       } catch (err) {
         reply(e, { type: 'trigglow:obs-video-fit-result', error: String(err.message || err) });
       }
+    } else if (data.type === 'trigglow:obs-private-voice-install') {
+      // "Read aloud only for me": the voice-only overlay as a "monitor only" source in OBS (main.ts validates the URL).
+      try {
+        const result = await shell.obsPrivateVoice({ url: data.url });
+        reply(e, { type: 'trigglow:obs-private-voice-result', result });
+      } catch (err) {
+        reply(e, { type: 'trigglow:obs-private-voice-result', error: String(err.message || err) });
+      }
     } else if (data.type === 'trigglow:chat-get-clip-toast-url') {
       try {
         const url = await shell.clipToastUrl();
@@ -77,5 +85,5 @@ if (shell) {
   });
 
   // `features`: what this shell can do beyond the original messages, so the page only offers what works here.
-  parent.postMessage({ type: 'trigglow:chat-tools-ready', features: ['obs-stream-setup', 'obs-video-fit'] }, '*');
+  parent.postMessage({ type: 'trigglow:chat-tools-ready', features: ['obs-stream-setup', 'obs-video-fit', 'obs-private-voice'] }, '*');
 }

@@ -41,6 +41,7 @@ import { NowPlayingWatcher } from './now-playing';
 import { classifyNav } from './nav';
 import { ObsLink, type EngineLink } from './obs';
 import { validStreamSetup } from './obs-stream';
+import { privateVoiceUrl } from './private-voice';
 import { StudioEngine, canvasFor } from './studio';
 import { StudioLink } from './studio-link';
 import { cleanPropertyValue, dialogFilters } from './studio-props';
@@ -2541,6 +2542,20 @@ function registerIpc() {
       return { status: await obs.setCustomStreamService(ok.server, ok.key) };
     } catch {
       return { status: 'failed' };
+    }
+  });
+
+  // "Read aloud only for me" (web PrivateVoiceToggle): the voice-only overlay as a "monitor only" source in OBS.
+  ipcMain.handle('shell:obs-private-voice', async (e, req: { url?: unknown }) => {
+    local(e);
+    const url = privateVoiceUrl(req?.url);
+    if (!url) return { status: 'invalid' };
+    if (obs.state !== 'connected') return { status: 'obs_not_connected' };
+    try {
+      return { status: await obs.installPrivateVoiceSource(url) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      return { status: msg === 'no_browser_source' || msg === 'name_taken' || msg === 'no_scene' ? msg : 'failed' };
     }
   });
 

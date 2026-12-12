@@ -4,6 +4,7 @@ import OBSWebSocket, { EventSubscription } from 'obs-websocket-js/json';
 import type { ObsConfig } from './config';
 import { mapObsEvent, type ObsEventMessage } from './obs-events';
 import { fitVideo, type VideoSettings } from './obs-stream';
+import { MONITOR_ONLY, PRIVATE_VOICE_SETTINGS, PRIVATE_VOICE_SOURCE, privateVoiceSettingsOk } from './private-voice';
 
 type ObsState = 'connected' | 'connecting' | 'disconnected' | 'error';
 
@@ -161,6 +162,13 @@ export class ObsLink {
     client.on('RecordStateChanged', forward('RecordStateChanged'));
     client.on('ReplayBufferSaved', forward('ReplayBufferSaved'));
     client.on('InputMuteStateChanged', forward('InputMuteStateChanged'));
+    // "Read aloud only for me": a new scene (or another scene collection) gets the private voice source too.
+    client.on('SceneCreated', () => {
+      if (attempt === this.attempt) void this.ensurePrivateVoice().catch(() => undefined);
+    });
+    client.on('CurrentSceneCollectionChanged', () => {
+      if (attempt === this.attempt) void this.ensurePrivateVoice().catch(() => undefined);
+    });
     client.on('ReplayBufferStateChanged', (d) => {
       if (attempt !== this.attempt) return;
       this.replayActive = Boolean(d.outputActive);
@@ -184,6 +192,8 @@ export class ObsLink {
         this.set('connected');
         void this.refreshReplayStatus();
         void this.refreshLiveState(client, attempt);
+        // Every connection re-checks that the private voice is still "monitor only" and in every scene.
+        void this.ensurePrivateVoice().catch(() => undefined);
       })
       .catch((err: unknown) => {
         if (attempt !== this.attempt) return;
@@ -238,6 +248,80 @@ export class ObsLink {
     if (!next) return { status: 'unchanged' };
     await obs.call('SetVideoSettings', next);
     return { status: 'ok', video: next };
+  }
+
+  /**
+   * "Read aloud only for me": creates (or updates) the voice-only browser source and makes it private. The URL is
+   * checked by the caller (private-voice.ts `privateVoiceUrl`).
+   */
+  async installPrivateVoiceSource(url: string): Promise<'ok'> {
+    const obs = this.client();
+    const notFound = (e: unknown) => (e as { code?: number }).code === 600;
+    let existing: { inputKind: string; inputSettings: Record<string, unknown> } | null = null;
+    try {
+      existing = await obs.call('GetInputSettings', { inputName: PRIVATE_VOICE_SOURCE });
+    } catch (e) {
+      if (!notFound(e)) throw e;
+    }
+    if (!existing) {
+      const { scenes } = await obs.call('GetSceneList');
+      const first = scenes.map((x) => String(x.sceneName)).reverse()[0];
+      if (!first) throw new Error('no_scene');
+      await obs
+        .call('CreateInput', {
+          sceneName: first,
+          inputName: PRIVATE_VOICE_SOURCE,
+          inputKind: 'browser_source',
+          // Nothing is drawn: a small transparent box, only its audio matters.
+          inputSettings: {
+            url,
+            width: 64,
+            height: 64,
+            fps: 30,
+            css: 'body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }',
+            ...PRIVATE_VOICE_SETTINGS,
+          },
+          sceneItemEnabled: true,
+        })
+        .catch((e: unknown) => {
+          throw (e as { code?: number }).code === 605 ? new Error('no_browser_source') : e;
+        });
+    } else {
+      if (existing.inputKind !== 'browser_source') throw new Error('name_taken');
+      await obs.call('SetInputSettings', { inputName: PRIVATE_VOICE_SOURCE, inputSettings: { url, ...PRIVATE_VOICE_SETTINGS }, overlay: true });
+    }
+    if (!(await this.ensurePrivateVoice())) throw new Error('not_private');
+    return 'ok';
+  }
+
+  /**
+   * Keeps the private voice source private: "Control audio via OBS" on, "Monitor only", and present in every scene of
+   * the current collection (so it is always live whatever scene is on air). False when there is no such source.
+   */
+  async ensurePrivateVoice(): Promise<boolean> {
+    const obs = this.client();
+    let settings: { inputKind: string; inputSettings: Record<string, unknown> };
+    try {
+      settings = await obs.call('GetInputSettings', { inputName: PRIVATE_VOICE_SOURCE });
+    } catch {
+      return false;
+    }
+    if (settings.inputKind !== 'browser_source') return false;
+    if (!privateVoiceSettingsOk(settings.inputSettings)) {
+      await obs.call('SetInputSettings', { inputName: PRIVATE_VOICE_SOURCE, inputSettings: { ...PRIVATE_VOICE_SETTINGS }, overlay: true });
+    }
+    await obs.call('SetInputAudioMonitorType', { inputName: PRIVATE_VOICE_SOURCE, monitorType: MONITOR_ONLY });
+    const { monitorType } = await obs.call('GetInputAudioMonitorType', { inputName: PRIVATE_VOICE_SOURCE });
+    if (monitorType !== MONITOR_ONLY) return false;
+    const { scenes } = await obs.call('GetSceneList');
+    for (const scene of scenes.map((x) => String(x.sceneName))) {
+      try {
+        await obs.call('GetSceneItemId', { sceneName: scene, sourceName: PRIVATE_VOICE_SOURCE });
+      } catch {
+        await obs.call('CreateSceneItem', { sceneName: scene, sourceName: PRIVATE_VOICE_SOURCE, sceneItemEnabled: true }).catch(() => undefined);
+      }
+    }
+    return true;
   }
 
   async listScenes(): Promise<{ scenes: string[]; current: string }> {
