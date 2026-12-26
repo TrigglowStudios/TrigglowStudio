@@ -26,17 +26,13 @@ mod sys {
     pub fn parent(h: RawWindowHandle) -> RawWindowHandle {
         gtk::init().expect("gtk");
         match h {
-            RawWindowHandle::Xcb(h) => {
-                RawWindowHandle::Xlib(XlibWindowHandle::new(h.window.get() as _))
-            }
+            RawWindowHandle::Xcb(h) => RawWindowHandle::Xlib(XlibWindowHandle::new(h.window.get() as _)),
             other => other,
         }
     }
     impl Child {
         pub fn new(parent: RawWindowHandle) -> Child {
-            let RawWindowHandle::Xlib(parent) = parent else {
-                panic!("needs X11 (or XWayland)")
-            };
+            let RawWindowHandle::Xlib(parent) = parent else { panic!("needs X11 (or XWayland)") };
             unsafe {
                 let display = xlib::XOpenDisplay(std::ptr::null());
                 assert!(!display.is_null());
@@ -82,25 +78,10 @@ mod sys {
     }
     impl Child {
         pub fn new(parent: RawWindowHandle) -> Child {
-            let RawWindowHandle::Win32(parent) = parent else {
-                unreachable!()
-            };
+            let RawWindowHandle::Win32(parent) = parent else { unreachable!() };
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let hwnd = unsafe {
-                CreateWindowExW(
-                    0,
-                    class.as_ptr(),
-                    null(),
-                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                    0,
-                    0,
-                    16,
-                    16,
-                    parent.hwnd.get() as HWND,
-                    null_mut(),
-                    null_mut(),
-                    null(),
-                )
+                CreateWindowExW(0, class.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 16, 16, parent.hwnd.get() as HWND, null_mut(), null_mut(), null())
             };
             assert!(!hwnd.is_null());
             Child(hwnd)
@@ -113,15 +94,7 @@ mod sys {
         }
         pub fn place(&self, r: Rect) {
             unsafe {
-                SetWindowPos(
-                    self.0,
-                    HWND_TOP,
-                    r.0,
-                    r.1,
-                    r.2 as i32,
-                    r.3 as i32,
-                    SWP_NOACTIVATE,
-                );
+                SetWindowPos(self.0, HWND_TOP, r.0, r.1, r.2 as i32, r.3 as i32, SWP_NOACTIVATE);
             }
         }
     }
@@ -140,31 +113,19 @@ const OVERLAY: &str = "data:text/html,<body style='margin:0;background:transpare
 
 impl Native {
     pub fn new(window: &gpui::Window, url: &str) -> Native {
-        let parent = sys::parent(
-            HasWindowHandle::window_handle(window)
-                .expect("window handle")
-                .as_raw(),
-        );
+        let parent = sys::parent(HasWindowHandle::window_handle(window).expect("window handle").as_raw());
         let preview = sys::Child::new(parent);
         let page = wry::WebViewBuilder::new()
             .with_url(url)
             .with_user_agent("TrigglowDesktop/2.0")
             .with_custom_protocol("trigglow-app".into(), |_, _| {
-                wry::http::Response::builder()
-                    .header("Content-Type", "text/html; charset=utf-8")
-                    .body(Cow::Borrowed(PAGE.as_bytes()))
-                    .unwrap()
+                wry::http::Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Borrowed(PAGE.as_bytes())).unwrap()
             })
             .build_as_child(&Parent(parent))
             .expect("web view");
         eprintln!("web view {:?}", wry::webview_version());
         let engine = Engine::start(preview.native(), OVERLAY);
-        Native {
-            preview,
-            engine,
-            page,
-            at: [(0, 0, 0, 0); 2],
-        }
+        Native { preview, engine, page, at: [(0, 0, 0, 0); 2] }
     }
 
     /// Moves a child window under the element that reserves its place (0: preview, 1: page), in physical pixels.
@@ -175,13 +136,9 @@ impl Native {
         self.at[which] = r;
         if which == 0 {
             self.preview.place(r);
-            self.engine
-                .show_in(self.preview.id(), self.preview.native(), r.2, r.3);
+            self.engine.show_in(self.preview.id(), self.preview.native(), r.2, r.3);
         } else {
-            let bounds = wry::Rect {
-                position: wry::dpi::PhysicalPosition::new(r.0, r.1).into(),
-                size: wry::dpi::PhysicalSize::new(r.2, r.3).into(),
-            };
+            let bounds = wry::Rect { position: wry::dpi::PhysicalPosition::new(r.0, r.1).into(), size: wry::dpi::PhysicalSize::new(r.2, r.3).into() };
             self.page.set_bounds(bounds).expect("page bounds");
         }
     }

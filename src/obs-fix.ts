@@ -144,27 +144,35 @@ export function replaySecondsFromIni(ini: string | null): number | null {
   return Number.isFinite(v) && v > 0 ? v : null;
 }
 
+/**
+ * OBS's list of custom browser docks. OBS escapes backslashes in its .ini files, so a quote in a dock's title is
+ * `\\"` on disk. A list we can't read throws: writing over it would delete the streamer's docks.
+ */
+function readDocks(lines: string[]): Array<{ title: string; url: string }> {
+  const saved = getIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks');
+  if (!saved) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(saved.replace(/\\\\/g, '\\'));
+  } catch {
+    parsed = JSON.parse(saved); // written unescaped by an older version of this app
+  }
+  if (!Array.isArray(parsed)) throw new Error('unexpected ExtraBrowserDocks in user.ini');
+  return parsed as Array<{ title: string; url: string }>;
+}
+
 /** Pure: OBS Studio's user.ini with a custom browser dock added or updated in [BasicWindow] ExtraBrowserDocks. */
 export function withBrowserDock(rawUserIni: string | null, title: string, url: string): string {
   const eol = rawUserIni?.includes('\r\n') ? '\r\n' : '\n';
   let lines = rawUserIni ? rawUserIni.split(/\r?\n/) : [];
-  const currentJson = getIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks');
-  let docks: Array<{ title: string; url: string }> = [];
-  if (currentJson) {
-    try {
-      const parsed = JSON.parse(currentJson) as unknown;
-      if (Array.isArray(parsed)) docks = parsed as Array<{ title: string; url: string }>;
-    } catch {
-      docks = [];
-    }
-  }
+  const docks = readDocks(lines);
   const idx = docks.findIndex((d) => d && typeof d.title === 'string' && d.title.toLowerCase() === title.toLowerCase());
   if (idx >= 0) {
     docks[idx] = { title, url };
   } else {
     docks.push({ title, url });
   }
-  lines = setIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks', JSON.stringify(docks));
+  lines = setIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks', JSON.stringify(docks).replace(/\\/g, '\\\\'));
   return lines.join(eol).replace(/\s*$/, '') + eol;
 }
 
@@ -205,14 +213,7 @@ export function withLegacyDockReplaced(
   credentialHash?: string | null,
 ): { ini: string; replaced: boolean } {
   const lines = rawUserIni ? rawUserIni.split(/\r?\n/) : [];
-  const currentJson = getIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks');
-  let docks: Array<{ title: string; url: string }> = [];
-  try {
-    const parsed = currentJson ? (JSON.parse(currentJson) as unknown) : [];
-    if (Array.isArray(parsed)) docks = parsed as Array<{ title: string; url: string }>;
-  } catch {
-    docks = [];
-  }
+  const docks = readDocks(lines);
   const wanted = typeof credentialHash === 'string' && /^[0-9a-f]{64}$/.test(credentialHash) ? credentialHash : null;
   const target = wanted
     ? docks.find((d) => {
@@ -291,13 +292,7 @@ export function trigglowDockIn(url: unknown): { kind: TrigglowDockKind; legacy: 
 
 function docksOfIni(rawUserIni: string | null): Array<{ title: string; url: string }> {
   const lines = rawUserIni ? rawUserIni.split(/\r?\n/) : [];
-  const json = getIniKey(lines, 'BasicWindow', 'ExtraBrowserDocks');
-  try {
-    const parsed = json ? (JSON.parse(json) as unknown) : [];
-    return Array.isArray(parsed) ? (parsed as Array<{ title: string; url: string }>).filter((d) => d && typeof d.title === 'string') : [];
-  } catch {
-    return [];
-  }
+  return readDocks(lines).filter((d) => d && typeof d.title === 'string');
 }
 
 export type DockPresence = { linked: boolean; legacy: boolean };

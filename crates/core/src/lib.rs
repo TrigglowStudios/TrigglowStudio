@@ -1,0 +1,24 @@
+//! What Trigglow Studio does, without any window: rules and parsers, ported from the Electron app with their tests.
+pub mod hotkey;
+pub mod ini;
+pub mod locale;
+pub mod nav;
+pub mod notify;
+pub mod obs_detect;
+pub mod obs_docks;
+pub mod obs_events;
+pub mod obs_fix;
+pub mod obs_stream;
+pub mod overlay_layout;
+pub mod pack_open;
+pub mod trust;
+
+/// Length as the server and the web count it (UTF-16 units).
+pub(crate) fn len16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `prefix` followed by exactly `len` characters of A-Z a-z 0-9 _ -.
+pub(crate) fn is_token(s: &str, prefix: &str, len: usize) -> bool {
+    s.strip_prefix(prefix).is_some_and(|t| t.len() == len && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}

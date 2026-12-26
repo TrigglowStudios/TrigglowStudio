@@ -12,6 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test -p studio-core --locked
+      - run: cargo clippy -p studio-core --all-targets --locked -- -D warnings
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -25,6 +34,7 @@ jobs:
             target
           key: rust-windows-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-windows-
+      - run: cargo test -p studio-core --locked
       - run: cargo build --workspace --locked
       - name: Get OBS (pinned)
         shell: pwsh

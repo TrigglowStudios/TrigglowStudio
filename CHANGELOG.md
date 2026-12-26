@@ -4,6 +4,9 @@ All notable changes to the Trigglow Studio desktop app are documented in this fi
 
 ## [Unreleased]
 
+### Fixed
+- Adding the Trigglow docks to OBS no longer removes your other custom docks when one of them has quotes in its name.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
