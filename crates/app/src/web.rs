@@ -1,9 +1,11 @@
 //! The panel: Trigglow's own web, in the system's web view, as a window inside ours. It is always drawn over what GPUI
 //! draws, so nothing of ours may need that space while it shows.
+use crate::frames::{self, Frames};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use std::path::PathBuf;
+use std::sync::Arc;
 use studio_core::nav::{Nav, classify};
 use studio_core::trust::Trust;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -17,6 +19,7 @@ pub struct Place {
     pub api: String,
     pub trust: Trust,
     pub data_dir: PathBuf,
+    pub frames: Arc<Frames>,
 }
 
 /// What the panel wants from the app.
@@ -26,6 +29,8 @@ pub enum Ask {
     Nav(Nav, String),
     /// It saved the profile: the language may be another.
     Profile,
+    /// It is where the app's settings used to be.
+    Settings,
 }
 
 type Rect = (i32, i32, u32, u32);
@@ -55,6 +60,7 @@ const SCRIPT: &str = r#"(() => {
     history[name] = function (...a) { const r = real.apply(this, a); say({ at: location.href }); return r; };
   }
   addEventListener('popstate', () => say({ at: location.href }));
+  say({ at: location.href });
   const real = window.fetch;
   window.fetch = async function (input, init) {
     const res = await real.apply(this, arguments);
@@ -88,7 +94,7 @@ impl Panel {
             .with_user_agent(agent())
             .with_background_color((0x16, 0x13, 0x18, 0xff))
             .with_devtools(cfg!(debug_assertions))
-            .with_initialization_script(SCRIPT)
+            .with_initialization_script(format!("window.__trigglowPages = {:?};\n{SCRIPT}", frames::ORIGIN))
             .with_ipc_handler(move |req| {
                 let Ok(m) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
                 // Any page can talk here: only addresses, judged like any other, and a hint to read the profile again.
@@ -98,6 +104,8 @@ impl Panel {
                     let nav = classify(at, trust);
                     if nav == Nav::SignIn {
                         let _ = said.send(Ask::Nav(nav, at.to_owned()));
+                    } else if nav == Nav::Allow && at.contains("/app/settings?") && at.contains("tab=desktop") {
+                        let _ = said.send(Ask::Settings);
                     }
                 }
             })
@@ -111,6 +119,8 @@ impl Panel {
                 let _ = popup.send(Ask::Nav(nav, url));
                 NewWindowResponse::Deny
             });
+        let pages = place.frames.clone();
+        let builder = builder.with_asynchronous_custom_protocol(frames::SCHEME.into(), move |_, req, responder| pages.serve(req, responder));
         let view = sys::build(builder, &parent, trust, asks).map_err(|e| e.to_string())?;
         let mut panel = Panel { view, _context: context, place, at: (0, 0, 0, 0), shown: true };
         panel.set_session(Some(session));
@@ -206,6 +216,9 @@ mod sys {
             }
             let Some(action) = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else { return false };
             let Some(url) = action.request().and_then(|r| r.uri()) else { return false };
+            if url.starts_with(frames::ORIGIN) {
+                return false;
+            }
             let embedded = !action.clone().is_user_gesture() && classify(&url, trust) == Nav::External;
             if !embedded && !allowed(&url, trust, &asks) {
                 decision.ignore();
@@ -235,6 +248,8 @@ mod sys {
         Ok(h)
     }
     pub fn build(builder: WebViewBuilder, parent: &Parent, trust: Trust, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
+        #[cfg(windows)]
+        let builder = wry::WebViewBuilderExtWindows::with_https_scheme(builder, true);
         builder.with_navigation_handler(move |url| allowed(&url, trust, &asks)).build_as_child(parent)
     }
 }

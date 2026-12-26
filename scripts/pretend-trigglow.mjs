@@ -1,0 +1,64 @@
+// A pretend Trigglow on localhost:5199, to look at the Rust app without an account: one streamer, signed in with the
+// session "tok" (or from the app: the second poll approves it), and a panel that frames every page of the app.
+//   node scripts/pretend-trigglow.mjs
+//   TRIGGLOW_WEB_URL=http://localhost:5199 TRIGGLOW_API_URL=http://localhost:5199 cargo run -p trigglow-studio
+// It prints what the app asks for and what its pages tell the panel ("PAGE …").
+import http from 'node:http';
+
+const SITE = 'http://localhost:5199';
+let polls = 0;
+
+const PANEL = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">
+<style>iframe{border:0;width:100%;display:block;margin:4px 0}#pages{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}</style>
+<div id="pages"></div><script>
+const O = window.__trigglowPages;
+const say = (...a) => fetch('/log?' + encodeURIComponent(a.join(' ')));
+say('origin', O);
+const frames = ['install.html?name=Trigglow%20Alerts&lang=es&url=' + encodeURIComponent(location.origin + '/overlay/ov1'), 'settings.html?lang=es', 'clip.html?lang=es', 'text-sources.html?lang=es', 'clipstatus.html?lang=es', 'chat-tools.html'].map((page) => {
+  const f = document.createElement('iframe');
+  f.src = O + '/' + page; f.name = page.split('?')[0]; f.height = 0;
+  pages.append(f);
+  return f;
+});
+// Another site inside the panel: it must get nothing.
+const other = document.createElement('iframe');
+other.src = 'http://127.0.0.1:5199/other?' + encodeURIComponent(O);
+pages.append(other);
+addEventListener('message', (e) => {
+  const f = frames.find((f) => f.contentWindow === e.source), m = e.data;
+  if (!f) return;
+  if (m.type === 'trigglow:panel-height') { f.height = m.height; return; }
+  say('from', e.origin, f.name, JSON.stringify(m).replace(/token=\\w+/, 'token=…').slice(0, 300));
+  if (m.type === 'trigglow:chat-tools-ready')
+    for (const ask of [{ type: 'trigglow:obs-docks-status' }, { type: 'trigglow:chat-get-clip-toast-url' }, { type: 'trigglow:obs-dock-install', url: 'https://example.com/dock' }]) f.contentWindow.postMessage(ask, O);
+});
+</script>`;
+
+const OTHER = `<!doctype html><script>
+const O = decodeURIComponent(location.search.slice(1));
+(async () => {
+  const got = [];
+  for (const path of ['/clip.html', '/ask?key=x&op=getState&arg=null']) got.push(path.slice(0, 5) + ' ' + (await fetch(O + path).then((r) => 'READ ' + r.status, () => 'blocked')));
+  fetch('/log?' + encodeURIComponent('other site: ' + got.join(', ')));
+})();
+document.write('<iframe style="width:100%" src="' + O + '/install.html?lang=en"></iframe>');
+</script>`;
+
+http
+  .createServer((req, res) => {
+    const url = new URL(req.url, SITE);
+    const json = (body, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    const html = (body) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    const known = /trigglow_session=tok/.test(req.headers.cookie ?? '');
+    if (url.pathname === '/log') console.log('PAGE', decodeURIComponent(url.search.slice(1)));
+    else console.log(req.method, url.pathname, known ? '(session)' : '');
+    if (url.pathname === '/auth/plugin/start') return (polls = 0), json({ deviceCode: 'd', verificationUrl: `${SITE}/link?code=AB` });
+    if (url.pathname === '/auth/plugin/poll') return json(++polls > 1 ? { status: 'approved', token: 'tok' } : { status: 'pending' });
+    if (url.pathname === '/auth/me') return known ? json({ displayName: 'Ana', overlayId: 'ov1', studioAllowed: false }) : json({}, 401);
+    if (url.pathname === '/api/profile') return known ? json({ locale: null }) : json({}, 401);
+    if (url.pathname === '/api/kick/clips/limits') return json({ planId: 'plus', maxUploadSeconds: 300, freeMaxUploadSeconds: 60, plusMaxUploadSeconds: 300, maxUploadBytes: 5e8 });
+    if (url.pathname === '/other') return html(OTHER);
+    if (url.pathname.startsWith('/app')) return html(PANEL);
+    json({}, url.pathname === '/log' ? 200 : 404);
+  })
+  .listen(5199);

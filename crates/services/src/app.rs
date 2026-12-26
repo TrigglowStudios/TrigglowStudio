@@ -59,6 +59,10 @@ pub enum Event {
     Session(Option<String>),
     /// A page of the panel, in front.
     Page(String),
+    /// The app's own settings.
+    Settings,
+    /// A page of ours is recording a shortcut (or done): meanwhile none may fire.
+    Capture(bool),
 }
 
 /// A system notification.
@@ -142,6 +146,8 @@ pub struct State {
     pub clip: Progress,
     pub limits: ClipLimits,
     pub length: Option<LengthStatus>,
+    /// Why the clip's shortcut doesn't work: `in_use` or `invalid`.
+    pub clip_key: Option<&'static str>,
     pub texts: Vec<TextRow>,
     /// What else could be shown in an OBS text: its id and, for quests and goals, their title.
     pub more_texts: Vec<(BindingId, Option<String>)>,
@@ -193,6 +199,7 @@ struct Mutable {
     hint: ObsHint,
     limits: ClipLimits,
     length: Option<LengthStatus>,
+    clip_key: Option<&'static str>,
     texts: TextSources,
     burst: Burst,
     burst_waiting: bool,
@@ -205,6 +212,7 @@ struct Mutable {
 
 struct Inner {
     o: Options,
+    runtime: tokio::runtime::Handle,
     api: Api,
     token: watch::Sender<Option<String>>,
     obs: ObsLink,
@@ -266,6 +274,7 @@ impl Studio {
             hint: ObsHint::Checking,
             limits: ClipLimits::default(),
             length: None,
+            clip_key: None,
             texts: TextSources::new(config.text_sources.clone()),
             burst: Burst::default(),
             burst_waiting: false,
@@ -284,6 +293,7 @@ impl Studio {
         });
         let studio = Studio(Arc::new(Inner {
             obs_status: obs.status(),
+            runtime: tokio::runtime::Handle::current(),
             o,
             api,
             token,
@@ -313,7 +323,7 @@ impl Studio {
     fn tick(&self) {
         self.0.changed.send_replace(());
     }
-    fn event(&self, event: Event) {
+    pub(crate) fn event(&self, event: Event) {
         let _ = self.0.events.send(event);
     }
     fn spawn<F: Future<Output = ()> + Send + 'static>(&self, work: impl FnOnce(Studio) -> F) {
@@ -358,10 +368,29 @@ impl Studio {
             clip: self.0.clip_progress.borrow().clone(),
             limits: m.limits.clone(),
             length: m.length,
+            clip_key: m.clip_key,
             texts,
             more_texts,
             obs,
         }
+    }
+
+    pub(crate) fn obs(&self) -> &ObsLink {
+        &self.0.obs
+    }
+    pub(crate) fn trust(&self) -> Trust {
+        self.0.o.trust
+    }
+    pub(crate) async fn deferred_clips(&self) -> usize {
+        self.0.clips.deferred().await
+    }
+    /// The window's threads aren't tokio's.
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.0.runtime
+    }
+    /// How the system took the clip's shortcut.
+    pub fn set_clip_key(&self, problem: Option<&'static str>) {
+        self.m().clip_key = problem;
     }
 
     // ---- Settings
@@ -510,6 +539,15 @@ impl Studio {
             _ if !onboarded => self.show(View::Onboarding),
             Who::Me => self.show(View::Panel),
             _ => self.show(View::SignIn),
+        }
+        // Opened with the system, often before there is a network: it gets in by itself once there is.
+        let mut wait = Duration::from_secs(2);
+        while !self.state().reachable {
+            sleep(wait).await;
+            if !self.state().reachable {
+                self.retry().await;
+            }
+            wait = (wait * 2).min(Duration::from_secs(30));
         }
     }
 
@@ -1336,6 +1374,7 @@ mod tests {
             .route("/auth/me", routing::get(me))
             .route("/api/profile", routing::get(me))
             .route("/api/overlay-packs/staged", routing::post(async |pack: String| (StatusCode::CREATED, Json(json!({ "id": pack })))));
+        let late_app = app.clone();
         tokio::spawn(async move { axum::serve(listener, app).await });
 
         let dir = std::env::temp_dir().join(format!("trigglow-app-{}", std::process::id()));
@@ -1370,11 +1409,24 @@ mod tests {
         assert!(matches!(events.recv().await, Some(Event::Notify(n)) if n.path == "/app/collections"));
         assert!(matches!(events.recv().await, Some(Event::Page(_))));
 
+        // What its pages framed in the panel ask.
+        let ask = async |op: &str, arg: Value| studio.frame_ask(op, arg).await;
+        let state = ask("setPrefs", json!({ "clipTitle": "x", "clipQuality": "720p", "autoHighlights": "off", "closeToTray": "no" })).await.unwrap();
+        assert_eq!((&state["clip"]["title"], &state["clip"]["quality"], &state["obs"]["hint"].is_string()), (&json!("x"), &json!("720p"), &true));
+        assert_eq!(ask("obsDockInstall", json!({ "url": "https://example.com/dock/chat" })).await, Ok(json!({ "status": "invalid_url" })));
+        assert_eq!(ask("obsStreamSetup", json!({ "server": "rtmp://x/live", "key": "mine" })).await, Ok(json!({ "status": "invalid" })));
+        assert_eq!(ask("obsVideoFit", json!({ "maxLines": 1080, "maxFps": 60 })).await, Ok(json!({ "status": "obs_not_connected" })));
+        assert!(ask("relaunch", Value::Null).await.is_err());
+
         // The next time it opens: straight in; without a connection, it says so and tries again.
         let (again, _events) = Studio::start(options(&origin)).await;
         until(&again, "back in the panel", |s| s.view == View::Panel).await;
-        let (offline, _events) = Studio::start(options("http://localhost:1")).await;
+        let late = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let (offline, _events) = Studio::start(options(&format!("http://localhost:{}", late.port()))).await;
         until(&offline, "offline", |s| s.view == View::SignIn && !s.reachable).await;
+        let late = tokio::net::TcpListener::bind(late).await.unwrap();
+        tokio::spawn(async move { axum::serve(late, late_app).await });
+        until(&offline, "in once there is a network", |s| s.view == View::Panel && s.reachable).await;
 
         studio.sign_out().await;
         let state = studio.state();

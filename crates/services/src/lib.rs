@@ -2,6 +2,7 @@ pub mod api;
 pub mod app;
 pub mod autostart;
 pub mod clips;
+pub mod frames;
 pub mod games;
 pub mod highlights;
 pub mod instance;

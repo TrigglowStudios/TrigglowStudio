@@ -1,5 +1,5 @@
 //! The window: the title bar and, under it, the screen that is due.
-use crate::hotkeys::{CLIP, Hotkeys};
+use crate::hotkeys::{CLIP, Hotkeys, Problem};
 use crate::native;
 use crate::obs_card::ObsCard;
 use crate::onboarding::Onboarding;
@@ -41,6 +41,8 @@ pub struct Shell {
     session: Option<String>,
     panel: Rc<RefCell<Option<Panel>>>,
     window: AnyWindowHandle,
+    /// A page of ours in the panel is recording a shortcut.
+    capturing_in_page: bool,
     /// Closed to the tray.
     hidden: bool,
     tray: Tray,
@@ -188,6 +190,7 @@ impl Shell {
             session: None,
             panel: Rc::default(),
             window: window.window_handle(),
+            capturing_in_page: false,
             hidden: false,
             tray,
             next_page: None,
@@ -217,6 +220,21 @@ impl Shell {
         match event {
             Event::Open(url) => cx.open_url(&url),
             Event::Notify(note) => self.notify(note, cx),
+            Event::Settings => self.settings.open = self.state.view == View::Panel,
+            Event::Capture(on) => {
+                self.capturing_in_page = on;
+                if on {
+                    // That page may be gone before it says it is done.
+                    cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                        cx.background_executor().timer(Duration::from_secs(20)).await;
+                        let _ = this.update(cx, |s, _| {
+                            s.capturing_in_page = false;
+                            s.bind_hotkeys();
+                        });
+                    })
+                    .detach();
+                }
+            }
             Event::Page(path) => {
                 self.show(cx);
                 self.open_page(&path);
@@ -245,7 +263,8 @@ impl Shell {
     }
 
     pub fn bind_hotkeys(&mut self) {
-        self.hotkeys.apply(&self.state.prefs, self.settings.capturing.is_some() || self.state.user.is_none());
+        self.hotkeys.apply(&self.state.prefs, self.settings.capturing.is_some() || self.capturing_in_page || self.state.user.is_none());
+        self.studio.set_clip_key(self.hotkeys.problems.get(CLIP).map(|p| if *p == Problem::InUse { "in_use" } else { "invalid" }));
     }
 
     fn on_hotkey(&self, id: u32) {
@@ -327,6 +346,10 @@ impl Shell {
             Ask::Profile => {
                 let studio = self.studio.clone();
                 tokio::spawn(async move { studio.refresh_locale(true).await });
+            }
+            Ask::Settings => {
+                self.settings.open = self.state.view == View::Panel;
+                cx.notify();
             }
             Ask::Nav(Nav::SignIn, _) => self.studio.session_gone(),
             Ask::Nav(Nav::External, url) => cx.open_url(&url),

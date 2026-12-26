@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_arguments)] // the pieces of a screen take what they show
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod field;
+mod frames;
 mod hotkeys;
 mod native;
 mod obs_card;
@@ -86,7 +87,8 @@ fn main() {
     };
     let (studio, events) = runtime.block_on(Studio::start(options));
     studio.open_packs(packs);
-    let place = web::Place { web: site.web, api: site.api, trust: site.trust, data_dir: data_dir.join("web") };
+    let frames = frames::Frames { studio: studio.clone(), assets: bundled("assets"), panel: site.web.clone(), key: studio_core::random_hex(32) };
+    let place = web::Place { web: site.web, api: site.api, trust: site.trust, data_dir: data_dir.join("web"), frames: frames.into() };
 
     gpui_platform::application().with_assets(ui::Assets).run(move |cx: &mut App| {
         cx.set_app_identity("com.trigglow.desktop", "Trigglow Studio");

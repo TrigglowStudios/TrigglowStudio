@@ -86,6 +86,24 @@ jobs:
             Stop-Process $app
           }
           Get-Content shots/app.log -Tail 40
+          # Signed in on a pretend Trigglow: the panel, and the app's own pages inside it.
+          Add-Type -AssemblyName System.Security
+          $data = "$env:APPDATA/Trigglow Studio"
+          $sealed = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('tok'), $null, 'CurrentUser')
+          [IO.File]::WriteAllText("$data/session", "dpapi:$([Convert]::ToBase64String($sealed))")
+          [IO.File]::WriteAllText("$data/config.json", '{"onboarded":true}')
+          $env:TRIGGLOW_WEB_URL = $env:TRIGGLOW_API_URL = 'http://localhost:5199'
+          $web = Start-Process node scripts/pretend-trigglow.mjs -PassThru -RedirectStandardOutput shots/panel-web.log
+          $app = Start-Process target/debug/trigglow-studio.exe -PassThru -RedirectStandardError shots/panel.log
+          Start-Sleep 20
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/shots/panel.png")
+          Stop-Process $app, $web -ErrorAction SilentlyContinue
+          Get-Content shots/panel.log, shots/panel-web.log -Tail 60
+          $said = Get-Content shots/panel-web.log -Raw
+          foreach ($must in 'chat-tools.html {"type":"trigglow:obs-docks-status-result"', 'clip-toast-url-result","url":"http', '"status":"invalid_url"', 'other site: /clip blocked, /ask? blocked') {
+            if (-not $said.Contains($must)) { Write-Host "missing: $must"; $code = 1 }
+          }
           Stop-Process $p -ErrorAction SilentlyContinue
           exit $code
       - name: Run the technical test

@@ -209,7 +209,8 @@
 
   function init(root) {
     root.innerHTML = TEMPLATE;
-    for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = tr(el.dataset.i18n);
+    // The hints name the placeholders themselves: {game}, {date}, {link}.
+    for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = tr(el.dataset.i18n, { game: '{game}', date: '{date}', link: '{link}' });
     if (!shell) return;
 
     $('lenRange').oninput = (e) => {
@@ -229,7 +230,7 @@
     $('clipTitle').onchange = (e) => shell.setPrefs({ clipTitle: e.target.value }).then(render);
     $('clipAnnounce').onchange = (e) => shell.setPrefs({ clipAnnounce: e.target.checked }).then(render);
     $('clipAnnounceText').onchange = (e) => shell.setPrefs({ clipAnnounceText: e.target.value }).then(render);
-    $('clipAnnounceText').placeholder = tr('clip.announce.placeholder');
+    $('clipAnnounceText').placeholder = tr('clip.announce.placeholder', { link: '{link}' });
     $('gameHighlights').onchange = (e) => shell.setPrefs({ gameHighlights: e.target.checked }).then(render);
     $('gameHighlightsDir').onchange = (e) => shell.setPrefs({ gameHighlightsDir: e.target.value }).then(render);
     $('clipEnabled').onchange = (e) => shell.setPrefs({ clipEnabled: e.target.checked }).then(render);
