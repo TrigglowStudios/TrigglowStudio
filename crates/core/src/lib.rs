@@ -1,4 +1,5 @@
 //! What Trigglow Studio does, without any window: rules and parsers, ported from the Electron app with their tests.
+#![cfg_attr(test, recursion_limit = "256")]
 pub mod clip_encode;
 pub mod config;
 pub mod cs2;
@@ -21,6 +22,7 @@ pub mod obs_stream;
 pub mod overlay_layout;
 pub mod pack_open;
 pub mod private_voice;
+pub mod studio;
 pub mod text_sources;
 pub mod texts;
 pub mod trust;
