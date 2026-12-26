@@ -1,13 +1,15 @@
-//! The panel: Trigglow's own web, in the system's web view, as a window inside ours. It is always drawn over what GPUI
-//! draws, so nothing of ours may need that space while it shows.
+//! The panel: Trigglow's own web, in the system's web view, as a window inside ours; and the pages next to the editor.
+//! They are always drawn over what GPUI draws, so nothing of ours may need that space while they show.
 use crate::frames::{self, Frames};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+use std::cell::{RefCell, RefMut};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use studio_core::nav::{Nav, classify};
-use studio_core::trust::Trust;
+use studio_core::trust::{Trust, dock_kind_of};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use wry::cookie::{Cookie, SameSite};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -18,8 +20,44 @@ pub struct Place {
     pub web: String,
     pub api: String,
     pub trust: Trust,
-    pub data_dir: PathBuf,
+    pub profile: Profile,
+    /// Of the pages that aren't ours: they never see our session.
+    pub strangers: Profile,
     pub frames: Arc<Frames>,
+}
+
+/// Cookies and the rest, shared by all the pages that use it.
+#[derive(Clone)]
+pub struct Profile(PathBuf, Rc<RefCell<Option<WebContext>>>);
+impl Profile {
+    pub fn new(folder: PathBuf) -> Profile {
+        Profile(folder, Rc::default())
+    }
+    /// Opened with its first page: the system's web view has to be ready.
+    fn open(&self) -> RefMut<'_, WebContext> {
+        RefMut::map(self.1.borrow_mut(), |c| c.get_or_insert_with(|| WebContext::new(Some(self.0.clone()))))
+    }
+}
+
+/// Where a page may go by itself.
+#[derive(Clone)]
+enum Rule {
+    Panel(Trust),
+    /// Only the docks of the web at that address.
+    Dock(String),
+    Anywhere,
+}
+impl Rule {
+    fn judge(&self, url: &str) -> Nav {
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        match self {
+            Rule::Panel(trust) => classify(url, *trust),
+            Rule::Dock(site) if url.strip_prefix(site.as_str()).is_some_and(|path| path.starts_with('/')) && dock_kind_of(url).is_some() => Nav::Allow,
+            Rule::Anywhere if web => Nav::Allow,
+            _ if web => Nav::External,
+            _ => Nav::Ignore,
+        }
+    }
 }
 
 /// What the panel wants from the app.
@@ -40,8 +78,8 @@ type Rect = (i32, i32, u32, u32);
 pub struct Panel {
     view: WebView,
     // Keeps the profile's folder open.
-    _context: WebContext,
-    place: Place,
+    _profile: Profile,
+    api: String,
     at: Rect,
     shown: bool,
 }
@@ -89,9 +127,9 @@ impl Panel {
     pub fn new(handle: RawWindowHandle, place: Place, session: &str, path: &str) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
         let parent = Parent(sys::parent(handle)?);
         let (asks, mut inbox) = unbounded_channel();
-        let mut context = WebContext::new(Some(place.data_dir.clone()));
         let trust = place.trust;
         let (said, popup) = (asks.clone(), asks.clone());
+        let mut context = place.profile.open();
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_user_agent(agent())
             .with_background_color((0x16, 0x13, 0x18, 0xff))
@@ -125,15 +163,38 @@ impl Panel {
             });
         let pages = place.frames.clone();
         let builder = builder.with_asynchronous_custom_protocol(frames::SCHEME.into(), move |_, req, responder| pages.serve(req, responder));
-        let view = sys::build(builder, &parent, trust, asks).map_err(|e| e.to_string())?;
-        let mut panel = Panel { view, _context: context, place, at: (0, 0, 0, 0), shown: true };
+        let view = sys::build(builder, &parent, Rule::Panel(trust), asks).map_err(|e| e.to_string())?;
+        drop(context);
+        let mut panel = Panel { view, _profile: place.profile, api: place.api, at: (0, 0, 0, 0), shown: true };
         panel.set_session(Some(session));
-        panel.open(path);
+        panel.load(&format!("{}{path}", place.web));
+        Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
+    }
+
+    /// A page next to the editor: one of our docks, on the panel's session, or any other the streamer added. The same
+    /// care as with [`Panel::new`].
+    pub fn beside(handle: RawWindowHandle, place: &Place, url: &str, ours: bool) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
+        let parent = Parent(sys::parent(handle)?);
+        let (asks, mut inbox) = unbounded_channel();
+        let popup = asks.clone();
+        let (profile, rule) = if ours { (&place.profile, Rule::Dock(place.web.clone())) } else { (&place.strangers, Rule::Anywhere) };
+        let mut context = profile.open();
+        let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((0x11, 0x0f, 0x13, 0xff)).with_devtools(cfg!(debug_assertions));
+        let builder = if ours { builder.with_user_agent(agent()) } else { builder };
+        let builder = builder.with_url(url).with_new_window_req_handler(move |url, _| {
+            if Rule::Anywhere.judge(&url) == Nav::Allow {
+                let _ = popup.send(Ask::Nav(Nav::External, url));
+            }
+            NewWindowResponse::Deny
+        });
+        let view = sys::build(builder, &parent, rule, asks).map_err(|e| e.to_string())?;
+        drop(context);
+        let panel = Panel { view, _profile: profile.clone(), api: place.api.clone(), at: (0, 0, 0, 0), shown: true };
         Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
     }
 
     pub fn set_session(&mut self, token: Option<&str>) {
-        let Ok(api) = url::Url::parse(&self.place.api) else { return };
+        let Ok(api) = url::Url::parse(&self.api) else { return };
         let value: String = url::form_urlencoded::byte_serialize(token.unwrap_or("").as_bytes()).collect();
         let cookie = Cookie::build(("trigglow_session", value))
             .domain(api.host_str().unwrap_or("").to_owned())
@@ -149,10 +210,6 @@ impl Panel {
         }
     }
 
-    /// A page of the panel: `/app/clips`.
-    pub fn open(&self, path: &str) {
-        self.load(&format!("{}{path}", self.place.web));
-    }
     pub fn load(&self, url: &str) {
         let _ = self.view.load_url(url);
     }
@@ -182,11 +239,11 @@ impl Panel {
 }
 
 /// Whether it may go there; if not, the app hears about it.
-fn allowed(url: &str, trust: Trust, asks: &UnboundedSender<Ask>) -> bool {
+fn allowed(url: &str, rule: &Rule, asks: &UnboundedSender<Ask>) -> bool {
     if url == "about:blank" {
         return true;
     }
-    let nav = classify(url, trust);
+    let nav = rule.judge(url);
     if nav != Nav::Allow {
         let _ = asks.send(Ask::Nav(nav, url.to_owned()));
     }
@@ -210,7 +267,7 @@ mod sys {
         })
     }
 
-    pub fn build(builder: WebViewBuilder, parent: &Parent, trust: Trust, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
+    pub fn build(builder: WebViewBuilder, parent: &Parent, rule: Rule, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
         let view = builder.build_as_child(parent)?;
         // Here every frame asks, and nothing says which one. A page the panel embeds loads by itself; what leaves the
         // panel is a click.
@@ -223,8 +280,8 @@ mod sys {
             if url.starts_with(frames::ORIGIN) {
                 return false;
             }
-            let embedded = !action.clone().is_user_gesture() && classify(&url, trust) == Nav::External;
-            if !embedded && !allowed(&url, trust, &asks) {
+            let embedded = !action.clone().is_user_gesture() && rule.judge(&url) == Nav::External;
+            if !embedded && !allowed(&url, &rule, &asks) {
                 decision.ignore();
                 return true;
             }
@@ -251,10 +308,10 @@ mod sys {
     pub fn parent(h: RawWindowHandle) -> Result<RawWindowHandle, String> {
         Ok(h)
     }
-    pub fn build(builder: WebViewBuilder, parent: &Parent, trust: Trust, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
+    pub fn build(builder: WebViewBuilder, parent: &Parent, rule: Rule, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
         #[cfg(windows)]
         let builder = wry::WebViewBuilderExtWindows::with_https_scheme(builder, true);
-        builder.with_navigation_handler(move |url| allowed(&url, trust, &asks)).build_as_child(parent)
+        builder.with_navigation_handler(move |url| allowed(&url, &rule, &asks)).build_as_child(parent)
     }
 }
 #[cfg(target_os = "linux")]

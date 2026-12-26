@@ -91,7 +91,14 @@ fn main() {
     let (studio, events) = runtime.block_on(Studio::start(options));
     studio.open_packs(packs);
     let frames = frames::Frames { studio: studio.clone(), assets: bundled("assets"), panel: site.web.clone(), key: studio_core::random_hex(32) };
-    let place = web::Place { web: site.web, api: site.api, trust: site.trust, data_dir: data_dir.join("web"), frames: frames.into() };
+    let place = web::Place {
+        web: site.web,
+        api: site.api,
+        trust: site.trust,
+        profile: web::Profile::new(data_dir.join("web")),
+        strangers: web::Profile::new(data_dir.join("web-docks")),
+        frames: frames.into(),
+    };
 
     gpui_platform::application().with_assets(ui::Assets).run(move |cx: &mut App| {
         cx.set_app_identity("com.trigglow.desktop", "Trigglow Studio");

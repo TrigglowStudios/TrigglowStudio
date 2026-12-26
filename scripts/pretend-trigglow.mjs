@@ -66,6 +66,7 @@ http
     if (url.pathname.endsWith('.AppImage')) return res.end(UPDATE);
     if (url.pathname === '/other') return html(OTHER);
     if (url.pathname.startsWith('/app')) return html(PANEL);
+    if (url.pathname.startsWith('/dock/')) return html(`<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">${url.pathname} ${url.search.replaceAll('&', ' ')} ${known ? 'signed in' : 'no session'}<p><a style="color:#a18aff" href="/app/clips">out</a>`);
     json({}, url.pathname === '/log' ? 200 : 404);
   })
   .listen(5199);

@@ -204,6 +204,16 @@ impl Studio {
         self.keep("studio", json!(b));
     }
 
+    /// The docks: whether all of them are put away, and which ones are.
+    pub fn docks_away(&self) -> (bool, Vec<String>) {
+        let kept = self.saved("studioDocks");
+        let closed = kept["closed"].as_array().map(|all| all.iter().filter_map(|k| Some(k.as_str()?.to_owned())).collect());
+        (kept["hidden"] == true, closed.unwrap_or_default())
+    }
+    pub fn keep_docks_away(&self, hidden: bool, closed: &[String]) {
+        self.keep("studioDocks", json!({ "hidden": hidden, "closed": closed }));
+    }
+
     /// Those that can still be read on this PC.
     pub fn stream_keys(&self) -> Vec<StreamKey> {
         let one = |k: &Value| {

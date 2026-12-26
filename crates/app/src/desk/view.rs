@@ -129,7 +129,7 @@ pub fn overlay_icon(o: Overlay) -> &'static str {
     }
 }
 
-fn dock(title: SharedString, side: Option<AnyElement>) -> Div {
+pub fn dock(title: SharedString, side: Option<AnyElement>) -> Div {
     let head = div()
         .flex_none()
         .flex()
@@ -140,7 +140,7 @@ fn dock(title: SharedString, side: Option<AnyElement>) -> Div {
         .pr(px(8.))
         .border_b_1()
         .border_color(line())
-        .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::BOLD).child(title))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::BOLD).child(title))
         .children(side);
     div().flex().flex_col().min_w_0().min_h_0().h_full().rounded(px(14.)).border_1().border_color(line()).bg(rgb(SURFACE)).overflow_hidden().child(head)
 }
@@ -190,7 +190,7 @@ fn badge(text: SharedString) -> Div {
 impl Desk {
     // ---- Menus
 
-    fn scene_menu(&self, name: &str) -> Vec<Entry> {
+    fn scene_menu(&self, name: &str, cx: &App) -> Vec<Entry> {
         let t = |key: &str| self.t(key);
         let c = &self.editor.collection;
         let Some(at) = c.scenes.iter().position(|s| s.name == name) else { return Vec::new() };
@@ -230,6 +230,8 @@ impl Desk {
             Entry::Line,
             Entry::More(t("studio.sceneTransition"), transitions),
             Entry::Line,
+            Entry::More(t("studio.proj.open"), self.projector_menu(&Shows::Only(c.scenes[at].id.clone()), cx)),
+            Entry::Line,
             item(t("studio.up"), does(|e, n| e.move_scene(n, true))).when(at > 0),
             item(t("studio.down"), does(|e, n| e.move_scene(n, false))).when(at + 1 < c.scenes.len()),
             Entry::Line,
@@ -241,7 +243,7 @@ impl Desk {
         ]
     }
 
-    pub(super) fn item_menu(&self, id: u32, _: &App) -> Vec<Entry> {
+    pub(super) fn item_menu(&self, id: u32, cx: &App) -> Vec<Entry> {
         let t = |key: &str| self.t(key);
         let e = &self.editor;
         let Some(it) = e.item(id) else { return Vec::new() };
@@ -268,6 +270,7 @@ impl Desk {
         }
         let (rename, filters, copy, paste) = (source.clone(), source.clone(), source.clone(), source.clone());
         let (locked, visible) = (it.locked, it.visible);
+        let shown = e.scene_named(&it.source).map(|s| &s.id).or(e.source(&it.source).map(|s| &s.id)).cloned().unwrap_or_default();
         vec![
             item(t(if scene { "studio.openScene" } else { "studio.props" }), move |d, window, cx| d.open_item(id, window, cx)),
             item(t("studio.filters"), move |d, window, cx| d.open_filters(&filters, window, cx)).when(!scene),
@@ -315,6 +318,8 @@ impl Desk {
             Entry::More(t("studio.folder"), folders),
             item(t("studio.lock"), move |d, _, cx| d.edit(cx, |e| e.set_locked(id, !locked))).checked(locked),
             item(t("studio.visible"), move |d, _, cx| d.edit(cx, |e| e.set_visible(id, !visible))).checked(visible),
+            Entry::Line,
+            Entry::More(t("studio.proj.open"), self.projector_menu(&Shows::Only(shown), cx)),
             Entry::Line,
             item(t("studio.copyFilters"), move |d, _, _| d.copied_filters = Some(copy.to_string())).when(!scene),
             item(t("studio.pasteFilters"), move |d, _, cx| {
@@ -489,6 +494,14 @@ impl Desk {
                             .child(if on { numbers } else { String::new() }),
                     )
                     .child(
+                        icon_btn("projectors", "monitor", t("studio.proj.title"), 36.)
+                            .on_click(cx.listener(|d, e: &ClickEvent, window, cx| d.open_menu(d.projectors_menu(cx), e.position(), window, cx))),
+                    )
+                    .child(
+                        icon_btn("docks", "sidebar", t("studio.docks"), 36.)
+                            .on_click(cx.listener(|d, e: &ClickEvent, window, cx| d.open_menu(d.docks_menu(), e.position(), window, cx))),
+                    )
+                    .child(
                         btn("studio-mode", on)
                             .when(studio_mode, |b| b.bg(rgba(0xa18aff29)).border_color(rgba(0xa18aff8c)).text_color(rgb(0xe6deff)))
                             .child(t("studio.sm.mode"))
@@ -529,9 +542,7 @@ impl Desk {
         let placed = desk.clone();
         canvas(
             move |b, window, cx| {
-                let k = window.scale_factor();
-                let p = |v: Pixels| (f32::from(v) * k).round();
-                let at = (p(b.origin.x) as i32, p(b.origin.y) as i32, p(b.size.width) as u32, p(b.size.height) as u32);
+                let at = physical(b, window);
                 placed.update(cx, |d, _| d.place(which, Some(at), window));
                 window.insert_hitbox(b, HitboxBehavior::Normal)
             },
@@ -600,7 +611,7 @@ impl Desk {
                 .child(name(s.name.clone()))
                 .child(quiet(icon_btn("more", "more", t("studio.more"), 28.), on).on_click(cx.listener(move |d, e: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    d.open_menu(d.scene_menu(&more), e.position(), window, cx);
+                    d.open_menu(d.scene_menu(&more, cx), e.position(), window, cx);
                 })))
                 .on_click(cx.listener(move |d, e: &ClickEvent, window, cx| {
                     if e.click_count() == 2 {
@@ -609,7 +620,7 @@ impl Desk {
                         d.edit(cx, |e| e.select_scene(&pick));
                     }
                 }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |d, e: &MouseDownEvent, window, cx| d.open_menu(d.scene_menu(&right), e.position, window, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |d, e: &MouseDownEvent, window, cx| d.open_menu(d.scene_menu(&right, cx), e.position, window, cx)))
         });
         let picked = div()
             .id("collection")
@@ -813,7 +824,8 @@ impl Desk {
 }
 
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let beside = self.docks_column(window, cx);
         let share = |k: f32, d: Div| {
             let mut d = d.flex_basis(px(0.));
             d.style().flex_grow = Some(k);
@@ -836,7 +848,16 @@ impl Render for Desk {
             .pb(px(16.))
             .text_size(px(14.))
             .child(self.top(cx))
-            .child(self.stage(cx))
-            .child(div().flex_none().h(px(236.)).flex().gap(px(12.)).child(share(0.8, self.scenes(cx))).child(share(1.2, self.sources(cx))).child(share(1.2, self.mixer(cx))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(px(12.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(12.)).child(self.stage(cx)).child(
+                        div().flex_none().h(px(236.)).flex().gap(px(12.)).child(share(0.8, self.scenes(cx))).child(share(1.2, self.sources(cx))).child(share(1.2, self.mixer(cx))),
+                    ))
+                    .children(beside),
+            )
     }
 }

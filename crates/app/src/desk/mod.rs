@@ -1,14 +1,17 @@
 //! The broadcast editor: the engine, the scenes and what the streamer does to them. It lives on while another screen
 //! shows, so the stream does too.
 mod dialog;
+mod docks;
 mod form;
 mod menu;
 mod pane;
+mod projectors;
 mod view;
 mod windows;
 
+use docks::Docks;
 use gpui::*;
-use menu::Menus;
+use menu::{Entry, Menus};
 use pane::{Pane, Place};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,6 +38,31 @@ struct Screen {
     display: Option<Display>,
     pane: Option<Pane>,
 }
+impl Screen {
+    /// None hides it. Whether it has just been made.
+    fn place(&mut self, engine: &Engine, at: Option<Place>, shows: &Shows, window: &Window) -> bool {
+        if self.pane.is_none() && at.is_some() {
+            self.pane = Pane::new(window);
+        }
+        let Some(pane) = &mut self.pane else { return false };
+        let resized = pane.place(at);
+        let new = self.display.is_none() && at.is_some();
+        match &self.display {
+            Some(d) if resized => d.resize(pane.size().0, pane.size().1),
+            None if new => self.display = engine.display(Target::new(pane.id()), pane.size(), shows.clone()),
+            _ => {}
+        }
+        if let Some(d) = &self.display {
+            d.set_enabled(at.is_some());
+        }
+        new
+    }
+}
+/// In the screen's own pixels.
+fn physical(b: Bounds<Pixels>, window: &Window) -> Place {
+    let n = |v: Pixels| (f32::from(v) * window.scale_factor()).round();
+    (n(b.origin.x) as i32, n(b.origin.y) as i32, n(b.size.width) as u32, n(b.size.height) as u32)
+}
 
 pub enum Power {
     Starting,
@@ -45,9 +73,11 @@ pub enum Power {
 
 pub struct Desk {
     screens: [Screen; 2],
+    projectors: Vec<projectors::Projector>,
     // After its displays.
     engine: Option<Engine>,
     pub power: Power,
+    docks: Docks,
     studio: Studio,
     locale: Locale,
     editor: Editor,
@@ -102,7 +132,7 @@ fn engine_dir() -> PathBuf {
 }
 
 impl Desk {
-    pub fn new(studio: Studio, locale: Locale, window: &mut Window, cx: &mut Context<Self>) -> Desk {
+    pub fn new(studio: Studio, locale: Locale, web: crate::web::Place, window: &mut Window, cx: &mut Context<Self>) -> Desk {
         let settings = studio.broadcast();
         let tall = window.display(cx).map_or(1080., |d| f32::from(d.bounds().size.height) * window.scale_factor());
         let canvas = size_of(settings.canvas).map_or_else(|| canvas_for(tall.round() as u32), |(w, h)| Size::new(w.into(), h.into()));
@@ -124,8 +154,10 @@ impl Desk {
         .detach();
         Desk {
             screens: Default::default(),
+            projectors: Vec::new(),
             engine: None,
             power: Power::Starting,
+            docks: Docks::new(web, studio.docks_away()),
             studio,
             locale,
             editor,
@@ -190,8 +222,10 @@ impl Desk {
     }
 
     /// Before the window goes away.
-    pub fn power_off(&mut self) {
+    pub fn power_off(&mut self, cx: &mut Context<Self>) {
         self.save();
+        self.docks.close_all(cx);
+        self.close_projectors(cx);
         self.screens = Default::default();
         self.engine = None;
     }
@@ -302,6 +336,7 @@ impl Desk {
             engine.show(&mut self.editor);
         }
         self.point();
+        self.check_projectors(cx);
         self.save_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
         cx.notify();
     }
@@ -355,24 +390,9 @@ impl Desk {
 
     /// Under the element that keeps its place; None: nowhere.
     fn place(&mut self, which: usize, at: Option<Place>, window: &Window) {
-        let (Some(engine), screen) = (&self.engine, &mut self.screens[which]) else { return };
-        if screen.pane.is_none() && at.is_some() {
-            screen.pane = Pane::new(window);
-        }
-        let Some(pane) = &mut screen.pane else { return };
-        let resized = pane.place(at);
-        match &screen.display {
-            Some(d) if resized => d.resize(pane.size().0, pane.size().1),
-            None if at.is_some() => {
-                screen.display = engine.display(Target::new(pane.id()), pane.size(), Shows::Program);
-                if which == PREVIEW {
-                    self.point();
-                }
-            }
-            _ => {}
-        }
-        if let Some(d) = &self.screens[which].display {
-            d.set_enabled(at.is_some());
+        let Some(engine) = &self.engine else { return };
+        if self.screens[which].place(engine, at, &Shows::Program, window) && which == PREVIEW {
+            self.point();
         }
     }
     /// Whether the editor is what the window shows.
@@ -382,6 +402,7 @@ impl Desk {
             self.close_menus(cx);
             self.place(PREVIEW, None, window);
             self.place(PROGRAM, None, window);
+            self.docks.hide_but(|_| false);
         }
     }
 

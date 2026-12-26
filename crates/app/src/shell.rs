@@ -261,7 +261,7 @@ impl Shell {
                 self.linking = None;
                 (self.settings.open, self.editing) = (false, false);
                 if let Some(desk) = self.desk.take() {
-                    desk.update(cx, |d, _| d.power_off());
+                    desk.update(cx, |d, cx| d.power_off(cx));
                 }
                 self.session = token;
             }
@@ -320,7 +320,7 @@ impl Shell {
     pub fn open_page(&mut self, path: &str) {
         (self.settings.open, self.editing) = (false, false);
         match self.panel.borrow().as_ref() {
-            Some(panel) => panel.open(path),
+            Some(panel) => panel.load(&format!("{}{path}", self.place.web)),
             None => self.next_page = Some(path.to_owned()),
         }
     }
@@ -354,7 +354,7 @@ impl Shell {
                     Ok(_) if s.session.as_ref() != Some(&session) => None,
                     Ok((panel, asks)) => {
                         if let Some(page) = s.next_page.take() {
-                            panel.open(&page);
+                            panel.load(&format!("{}{page}", s.place.web));
                         }
                         *s.panel.borrow_mut() = Some(panel);
                         Some(asks)
@@ -504,7 +504,7 @@ impl Shell {
         self.studio.install_update(false); // what was downloaded and not installed yet
         self.save_window(window);
         if let Some(desk) = self.desk.take() {
-            desk.update(cx, |d, _| d.power_off());
+            desk.update(cx, |d, cx| d.power_off(cx));
         }
         self.panel.take();
         self.tray.remove();
@@ -534,8 +534,8 @@ impl Render for Shell {
         }
         let editing = in_panel && self.editing && !self.settings.open;
         if editing && self.desk.is_none() {
-            let (studio, locale) = (self.studio.clone(), self.state.locale);
-            let desk = cx.new(|cx| Desk::new(studio, locale, window, cx));
+            let (studio, locale, web) = (self.studio.clone(), self.state.locale, self.place.clone());
+            let desk = cx.new(|cx| Desk::new(studio, locale, web, window, cx));
             desk.update(cx, |d, cx| d.focus(window, cx));
             self.desk = Some(desk);
         }
