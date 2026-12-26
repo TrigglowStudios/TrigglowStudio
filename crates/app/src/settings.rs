@@ -16,6 +16,7 @@ use studio_core::obs_detect::LinkState;
 use studio_services::app::{CLIP_MIN_SECONDS, LengthStatus, State};
 use studio_services::autostart::{autostarts, set_autostart};
 use studio_services::clips::Phase;
+use studio_services::updater::Update;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Tab {
@@ -581,6 +582,53 @@ impl Shell {
 
     // ---- General
 
+    fn updates(&self, cx: &mut Context<Self>) -> Div {
+        let mut vars = vec![("v", env!("CARGO_PKG_VERSION").to_owned())];
+        let (key, color): (_, Hsla) = match &self.state.update {
+            Update::Unsupported => ("unsupported", mute().into()),
+            Update::Idle => ("idle", mute().into()),
+            Update::Checking => ("checking", mute().into()),
+            Update::UpToDate => ("uptodate", rgb(OK).into()),
+            Update::Error => ("error", rgb(DANGER).into()),
+            Update::Downloading { version, percent } => {
+                vars.extend([("version", version.clone()), ("percent", percent.to_string())]);
+                ("downloading", rgb(ACCENT).into())
+            }
+            Update::Ready { version } => {
+                vars.push(("version", version.clone()));
+                ("ready", rgb(OK).into())
+            }
+        };
+        let vars: Vec<_> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let on = matches!(self.state.update, Update::Idle | Update::UpToDate | Update::Error);
+        let act = if matches!(self.state.update, Update::Ready { .. }) {
+            primary("update", true).child(self.t("upd.install")).on_click(cx.listener(|s, _, _, cx| s.restart_into_update(cx)))
+        } else {
+            button("update", on).child(self.t("upd.check")).when(on, |b| {
+                b.on_click(cx.listener(|s, _, _, _| {
+                    let studio = s.studio.clone();
+                    tokio::spawn(async move { studio.check_update().await });
+                }))
+            })
+        };
+        card()
+            .child(heading(self.t("upd.title")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .mb(px(10.))
+                    .child(dot(color))
+                    .child(div().flex_1().min_w_0().child(self.t_with(&format!("upd.status.{key}"), &vars)))
+                    .child(act),
+            )
+            .child(rule())
+            .child(self.switch("auto-update", self.t("upd.auto"), Some(self.t("upd.autoHint")), self.state.prefs.auto_update, true, cx, |s, on, _| {
+                s.studio.set_prefs(|p| p.auto_update = on)
+            }))
+    }
+
     fn settings_general(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.state.prefs;
         let developing = cfg!(debug_assertions); // this program is about to be built again
@@ -638,6 +686,7 @@ impl Shell {
                     )
                     .when(self.settings.notified, |d| d.child(status(self.t("notif.sent"), Tone::Ok).mt(px(10.)))),
             )
+            .child(self.updates(cx))
             .child(card().child(heading(self.t("settings.setup"))).child(hint(self.t("settings.setupHint")).mb(px(14.))).child(div().flex().child(
                 button("again", true).child(self.t("settings.rerunSetup")).on_click(cx.listener(|s, _, _, _| {
                     s.settings.open = false;

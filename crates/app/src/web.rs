@@ -82,9 +82,9 @@ fn agent() -> String {
 }
 
 impl Panel {
-    /// Opens `path` with that session.
-    pub fn new(window: &gpui::Window, place: Place, session: &str, path: &str) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
-        let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?.as_raw();
+    /// Opens `path` with that session. Never while GPUI is lent (inside a render or an `update`): on Windows the web
+    /// view attends the window's messages until it is made.
+    pub fn new(handle: RawWindowHandle, place: Place, session: &str, path: &str) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
         let parent = Parent(sys::parent(handle)?);
         let (asks, mut inbox) = unbounded_channel();
         let mut context = WebContext::new(Some(place.data_dir.clone()));

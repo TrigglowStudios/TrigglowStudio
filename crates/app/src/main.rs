@@ -23,6 +23,7 @@ use studio_core::trust::Trust;
 use studio_services::app::{Options, Studio};
 use studio_services::autostart::{autostarts, set_autostart};
 use studio_services::instance::only_one;
+use studio_services::updater::HowInstalled;
 
 /// The production site, or the develop one with `--dev`; development builds can also name any other.
 struct Site {
@@ -84,6 +85,7 @@ fn main() {
         web: site.web.clone(),
         trust: site.trust,
         os_locale: sys_locale::get_locale(),
+        installed: HowInstalled::find(),
     };
     let (studio, events) = runtime.block_on(Studio::start(options));
     studio.open_packs(packs);

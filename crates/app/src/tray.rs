@@ -10,6 +10,7 @@ pub enum Pick {
     Stream,
     Settings,
     SignOut,
+    Update,
     Quit,
 }
 

@@ -12,6 +12,7 @@ pub mod now_playing;
 pub mod obs;
 pub mod secret;
 pub mod signin;
+pub mod updater;
 mod ws;
 
 /// Milliseconds since the app started: for "how long since", never a date.

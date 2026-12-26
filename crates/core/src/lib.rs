@@ -24,6 +24,7 @@ pub mod private_voice;
 pub mod text_sources;
 pub mod texts;
 pub mod trust;
+pub mod update;
 
 /// Length as the server and the web count it (UTF-16 units).
 pub(crate) fn len16(s: &str) -> usize {

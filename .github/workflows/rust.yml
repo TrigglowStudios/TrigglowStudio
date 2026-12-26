@@ -98,6 +98,10 @@ jobs:
           Start-Sleep 20
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
           $bmp.Save("$PWD/shots/panel.png")
+          # Closing it leaves it in the tray, with the panel alive.
+          $app.Refresh(); $app.CloseMainWindow() | Out-Null; Start-Sleep 3; $app.Refresh()
+          "with a panel, closed: running $(-not $app.HasExited)"
+          if ($app.HasExited) { $code = 1 }
           Stop-Process $app, $web -ErrorAction SilentlyContinue
           Get-Content shots/panel.log, shots/panel-web.log -Tail 60
           $said = Get-Content shots/panel-web.log -Raw

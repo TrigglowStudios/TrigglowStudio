@@ -3,10 +3,15 @@
 //   node scripts/pretend-trigglow.mjs
 //   TRIGGLOW_WEB_URL=http://localhost:5199 TRIGGLOW_API_URL=http://localhost:5199 cargo run -p trigglow-studio
 // It prints what the app asks for and what its pages tell the panel ("PAGE …").
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 
 const SITE = 'http://localhost:5199';
 let polls = 0;
+
+// The update an installed copy finds. To look at it on Linux: APPIMAGE=<any file, which gets replaced> cargo run …
+const UPDATE = Buffer.from('#!/bin/sh\necho updated\n'.padEnd(5e6));
+const FEED = `version: 99.0.0\nfiles:\n  - url: Trigglow-99.0.0.AppImage\n    sha512: ${createHash('sha512').update(UPDATE).digest('base64')}\n    size: ${UPDATE.length}\n`;
 
 const PANEL = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">
 <style>iframe{border:0;width:100%;display:block;margin:4px 0}#pages{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}</style>
@@ -57,6 +62,8 @@ http
     if (url.pathname === '/auth/me') return known ? json({ displayName: 'Ana', overlayId: 'ov1', studioAllowed: false }) : json({}, 401);
     if (url.pathname === '/api/profile') return known ? json({ locale: null }) : json({}, 401);
     if (url.pathname === '/api/kick/clips/limits') return json({ planId: 'plus', maxUploadSeconds: 300, freeMaxUploadSeconds: 60, plusMaxUploadSeconds: 300, maxUploadBytes: 5e8 });
+    if (url.pathname === '/api/desktop/update/latest-linux.yml') return res.end(FEED);
+    if (url.pathname.endsWith('.AppImage')) return res.end(UPDATE);
     if (url.pathname === '/other') return html(OTHER);
     if (url.pathname.startsWith('/app')) return html(PANEL);
     json({}, url.pathname === '/log' ? 200 : 404);

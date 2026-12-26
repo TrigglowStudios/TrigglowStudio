@@ -9,6 +9,7 @@ use crate::local_server::{LocalServer, Options as ServerOptions, PORT, load_or_c
 use crate::now_playing::follow_music;
 use crate::obs::{Installed, Notice, ObsError, ObsLink, Status, Target};
 use crate::signin::sign_in;
+use crate::updater::{HowInstalled, Update, Updater};
 use crate::{now_ms, secret};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
@@ -47,6 +48,8 @@ pub struct Options {
     pub trust: Trust,
     /// The system's language.
     pub os_locale: Option<String>,
+    /// None: it doesn't update itself.
+    pub installed: Option<HowInstalled>,
 }
 
 /// What only the window can do.
@@ -148,6 +151,7 @@ pub struct State {
     pub length: Option<LengthStatus>,
     /// Why the clip's shortcut doesn't work: `in_use` or `invalid`.
     pub clip_key: Option<&'static str>,
+    pub update: Update,
     pub texts: Vec<TextRow>,
     /// What else could be shown in an OBS text: its id and, for quests and goals, their title.
     pub more_texts: Vec<(BindingId, Option<String>)>,
@@ -221,6 +225,7 @@ struct Inner {
     clips: Clips,
     clip_progress: watch::Receiver<Progress>,
     server: Option<LocalServer>,
+    updater: Updater,
     cs2_token: String,
     m: Arc<Mutex<Mutable>>,
     changed: watch::Sender<()>,
@@ -293,6 +298,7 @@ impl Studio {
         });
         let studio = Studio(Arc::new(Inner {
             obs_status: obs.status(),
+            updater: Updater::new(o.installed.clone(), &o.api, &o.data_dir, o.trust),
             runtime: tokio::runtime::Handle::current(),
             o,
             api,
@@ -320,7 +326,7 @@ impl Studio {
     fn m(&self) -> MutexGuard<'_, Mutable> {
         self.0.m.lock().unwrap()
     }
-    fn tick(&self) {
+    pub(crate) fn tick(&self) {
         self.0.changed.send_replace(());
     }
     pub(crate) fn event(&self, event: Event) {
@@ -369,6 +375,7 @@ impl Studio {
             limits: m.limits.clone(),
             length: m.length,
             clip_key: m.clip_key,
+            update: self.0.updater.now().borrow().clone(),
             texts,
             more_texts,
             obs,
@@ -377,6 +384,9 @@ impl Studio {
 
     pub(crate) fn obs(&self) -> &ObsLink {
         &self.0.obs
+    }
+    pub(crate) fn updater(&self) -> &Updater {
+        &self.0.updater
     }
     pub(crate) fn trust(&self) -> Trust {
         self.0.o.trust
@@ -1109,6 +1119,11 @@ impl Studio {
     pub fn test_notification(&self) {
         self.note("notify.test.title", "notify.test.body", "/app/settings?tab=notifications");
     }
+    pub(crate) fn update_ready(&self, version: &str) {
+        let l = self.locale();
+        let body = tr_with(l, "update.ready.body", &[("version", version)]);
+        self.event(Event::Notify(Note { title: tr(l, "update.ready").into(), body, path: Note::UPDATE.into() }));
+    }
     pub fn link_failed(&self) {
         self.note("link.failed", "link.failed.body", "/app");
     }
@@ -1152,6 +1167,7 @@ impl Studio {
         self.spawn(|s| s.follow_link(link));
         self.spawn(|s| s.follow_games(gsi));
         self.spawn(|s| s.follow_music());
+        self.spawn(|s| s.follow_updates());
         self.spawn(async move |s| {
             let mut progress = s.0.clip_progress.clone();
             while progress.changed().await.is_ok() {
@@ -1386,6 +1402,7 @@ mod tests {
             web: origin.clone(),
             trust: Trust { dev: false, localhost: true },
             os_locale: Some("es-ES".into()),
+            installed: None,
         };
         let (studio, mut events) = Studio::start(options(&origin)).await;
         let state = until(&studio, "in the first setup", |s| s.view == View::Onboarding).await;

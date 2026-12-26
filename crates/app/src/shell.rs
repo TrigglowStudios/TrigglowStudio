@@ -19,6 +19,7 @@ use studio_core::nav::{Nav, classify};
 use studio_core::obs_detect::LinkState;
 use studio_core::texts::{tr, tr_with};
 use studio_services::app::{Event, Note, State, Studio, View};
+use studio_services::updater::Update;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 actions!(shell, [NextField, PreviousField, Escape]);
@@ -40,6 +41,8 @@ pub struct Shell {
     place: Place,
     session: Option<String>,
     panel: Rc<RefCell<Option<Panel>>>,
+    /// It is being made.
+    opening: bool,
     window: AnyWindowHandle,
     /// A page of ours in the panel is recording a shortcut.
     capturing_in_page: bool,
@@ -168,6 +171,9 @@ impl Shell {
         cx.on_system_notification_response(move |clicked, cx| {
             let _ = this.update(cx, |s, cx| {
                 let path = s.notes.iter().find(|(tag, _)| *tag == clicked.tag).map(|(_, path)| path.clone());
+                if path.as_deref() == Some(Note::UPDATE) {
+                    return s.restart_into_update(cx);
+                }
                 s.show(cx);
                 if let Some(path) = path {
                     s.open_page(&path);
@@ -189,6 +195,7 @@ impl Shell {
             place,
             session: None,
             panel: Rc::default(),
+            opening: false,
             window: window.window_handle(),
             capturing_in_page: false,
             hidden: false,
@@ -318,27 +325,46 @@ impl Shell {
         }
     }
 
-    fn ensure_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.borrow().is_some() {
+    fn ensure_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.opening || self.panel.borrow().is_some() {
             return;
         }
-        let Some(session) = self.session.clone() else { return };
+        let (Some(session), Ok(handle)) = (self.session.clone(), raw_window_handle::HasWindowHandle::window_handle(window)) else { return };
+        let (handle, place) = (handle.as_raw(), self.place.clone());
         let page = self.next_page.take().unwrap_or_else(|| "/app".into());
-        match Panel::new(window, self.place.clone(), &session, &page) {
-            Ok((panel, asks)) => {
-                *self.panel.borrow_mut() = Some(panel);
-                cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
-                    let mut asks = std::pin::pin!(asks);
-                    while let Some(ask) = asks.next().await {
-                        if this.update(cx, |s, cx| s.on_ask(ask, cx)).is_err() {
-                            return;
+        self.opening = true;
+        cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+            let made = Panel::new(handle, place, &session, &page);
+            let asks = this.update(cx, |s, cx| {
+                s.opening = false;
+                if made.is_ok() {
+                    cx.notify();
+                }
+                match made {
+                    // Somebody signed out meanwhile, or in as another: it opens anew.
+                    Ok(_) if s.session.as_ref() != Some(&session) => None,
+                    Ok((panel, asks)) => {
+                        if let Some(page) = s.next_page.take() {
+                            panel.open(&page);
                         }
+                        *s.panel.borrow_mut() = Some(panel);
+                        Some(asks)
                     }
-                })
-                .detach();
+                    Err(e) => {
+                        eprintln!("[panel] {e}");
+                        None
+                    }
+                }
+            });
+            let Ok(Some(asks)) = asks else { return };
+            let mut asks = std::pin::pin!(asks);
+            while let Some(ask) = asks.next().await {
+                if this.update(cx, |s, cx| s.on_ask(ask, cx)).is_err() {
+                    return;
+                }
             }
-            Err(e) => eprintln!("[panel] {e}"),
-        }
+        })
+        .detach();
     }
 
     fn on_ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
@@ -426,7 +452,11 @@ impl Shell {
         if self.state.view == View::Panel {
             menu.extend([item(Pick::Clip, "tray.clip"), item(Pick::Stream, "tray.stream"), item(Pick::Settings, "tray.settings"), item(Pick::SignOut, "tray.signout")]);
         }
-        menu.extend([None, item(Pick::Quit, "tray.quit")]);
+        menu.push(None);
+        if let Update::Ready { version } = &self.state.update {
+            menu.push(Some((Pick::Update, self.t_with("tray.update", &[("version", version)]).to_string())));
+        }
+        menu.push(item(Pick::Quit, "tray.quit"));
         let obs = if self.state.obs.link == LinkState::Connected { "tray.obs.connected" } else { "tray.obs.off" };
         Look { tip: format!("Trigglow Studio — {}", t(obs)), menu }
     }
@@ -435,6 +465,7 @@ impl Shell {
         match pick {
             Pick::Clip => return self.clip_now(),
             Pick::Quit => return self.with_window(cx, Shell::quit),
+            Pick::Update => return self.restart_into_update(cx),
             Pick::SignOut => {
                 let studio = self.studio.clone();
                 tokio::spawn(async move { studio.sign_out().await });
@@ -447,7 +478,16 @@ impl Shell {
         self.show(cx);
     }
 
+    pub fn restart_into_update(&mut self, cx: &mut Context<Self>) {
+        self.with_window(cx, |s, window, cx| {
+            if s.studio.install_update(true) {
+                s.quit(window, cx);
+            }
+        });
+    }
+
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.studio.install_update(false); // what was downloaded and not installed yet
         self.save_window(window);
         self.panel.take();
         self.tray.remove();
