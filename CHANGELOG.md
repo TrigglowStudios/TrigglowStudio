@@ -4,7 +4,11 @@ All notable changes to the Trigglow Studio desktop app are documented in this fi
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
 ### Fixed
+- The Emotes overlay had no name in the first setup.
+- The notes about the clip title and the chat message show the words you can use again: {game}, {date} and {link}.
 - Adding the Trigglow docks to OBS no longer removes your other custom docks when one of them has quotes in its name.
 
 ## [1.1.0] - 2026-12-12
