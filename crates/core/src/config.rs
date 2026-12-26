@@ -183,6 +183,14 @@ impl Config {
         }
     }
 
+    /// What other parts of the app keep here, as they wrote it.
+    pub fn extra(&self, key: &str) -> Value {
+        self.rest.get(key).cloned().unwrap_or_default()
+    }
+    pub fn set_extra(&mut self, key: &str, value: Value) {
+        self.rest.insert(key.into(), value);
+    }
+
     pub fn to_json(&self) -> String {
         let p = &self.prefs;
         let mut all = self.rest.clone();

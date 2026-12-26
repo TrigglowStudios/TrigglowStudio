@@ -417,6 +417,16 @@ impl Studio {
         self.tick();
     }
 
+    pub(crate) fn saved(&self, key: &str) -> serde_json::Value {
+        self.m().config.extra(key)
+    }
+    pub(crate) fn keep(&self, key: &str, value: serde_json::Value) {
+        self.save(|c| c.set_extra(key, value));
+    }
+    pub(crate) fn api(&self) -> &Api {
+        &self.0.api
+    }
+
     pub fn window(&self) -> Option<studio_core::config::Window> {
         self.m().config.window
     }
