@@ -10,12 +10,12 @@ use gpui::prelude::*;
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use studio_core::config::{ClipQuality, UploadMode, Visibility};
+use studio_core::config::{ClipQuality, Engine, UploadMode, Visibility};
 use studio_core::game_highlights::default_highlights_dir;
 use studio_core::highlight::Sensitivity;
 use studio_core::hotkey::CONTROL_ACTIONS;
 use studio_core::obs_detect::LinkState;
-use studio_services::app::{CLIP_MIN_SECONDS, LengthStatus, State};
+use studio_services::app::{self, CLIP_MIN_SECONDS, LengthStatus, State};
 use studio_services::autostart::{autostarts, set_autostart};
 use studio_services::clips::Phase;
 use studio_services::updater::Update;
@@ -103,7 +103,7 @@ fn length(seconds: u32) -> String {
 
 impl Shell {
     pub fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (now, connected) = (self.settings.tab, self.obs_connected());
+        let connected = self.obs_connected();
         let chip = |color: Hsla, text: SharedString| {
             div().flex().items_center().gap(px(6.)).px(px(11.)).py(px(4.)).rounded(px(6.)).border_1().border_color(line()).text_size(px(13.)).child(dot(color)).child(text)
         };
@@ -114,8 +114,8 @@ impl Shell {
             LinkState::Disconnected => (mute().into(), "settings.obs.disconnected"),
         };
         let server = if self.state.online { (rgb(OK), "settings.server.on") } else { (rgb(DANGER), "settings.server.off") };
-        let editor = self.desk.is_some();
-        let tabs = TABS.into_iter().filter(|(tab, _)| *tab != Tab::Studio || editor).map(|(tab, key)| {
+        let now = self.settings_tab();
+        let tabs = TABS.into_iter().filter(|(tab, _)| self.offers_tab(*tab)).map(|(tab, key)| {
             div()
                 .id(key)
                 .flex()
@@ -169,7 +169,7 @@ impl Shell {
                         .items_center()
                         .gap(px(8.))
                         .mb(px(16.))
-                        .child(chip(obs.0, self.t(obs.1)))
+                        .when(!self.without_obs(), |d| d.child(chip(obs.0, self.t(obs.1))))
                         .child(chip(server.0.into(), self.t(server.1)))
                         .child(div().flex_1())
                         .child(hint(self.t_with("settings.version", &[("version", env!("CARGO_PKG_VERSION"))]))),
@@ -181,25 +181,6 @@ impl Shell {
 
     fn settings_obs(&self, cx: &mut Context<Self>) -> Div {
         let manual = self.obs.manual || self.state.target.manual;
-        let mode = |id: &'static str, text: &str, under: Option<&str>, on: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .px(px(14.))
-                .py(px(11.))
-                .rounded(px(10.))
-                .border_1()
-                .map(|b| if on { b.border_color(rgb(ACCENT)).bg(rgba(0xa18aff14)) } else { b.border_color(line()).hover(|s| s.border_color(rgba(0xffffff33))) })
-                .cursor_pointer()
-                .focusable()
-                .tab_stop(true)
-                .role(Role::RadioButton)
-                .aria_selected(on)
-                .focus_visible(|s| s.border_color(rgb(ACCENT)))
-                .child(div().line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(self.t(text)))
-                .children(under.map(|k| hint(self.t(k)).mt(px(2.))))
-        };
         div().child(
             card()
                 .child(heading(self.t("settings.obs")))
@@ -212,12 +193,12 @@ impl Shell {
                         .flex()
                         .gap(px(10.))
                         .mb(px(14.))
-                        .child(mode("auto", "settings.obsAuto", Some("settings.obsAutoHint"), !manual).on_click(cx.listener(|s, _, _, cx| {
+                        .child(option("auto", !manual, self.t("settings.obsAuto"), Some(self.t("settings.obsAutoHint"))).on_click(cx.listener(|s, _, _, cx| {
                             s.obs.manual = false;
                             s.studio.use_auto_obs();
                             cx.notify();
                         })))
-                        .child(mode("manual", "settings.obsManual", None, manual).on_click(cx.listener(|s, _, _, cx| {
+                        .child(option("manual", manual, self.t("settings.obsManual"), None).on_click(cx.listener(|s, _, _, cx| {
                             s.obs.manual = true;
                             cx.notify();
                         }))),
@@ -666,19 +647,68 @@ impl Shell {
             }))
     }
 
+    /// Which engine; shared with the first setup.
+    pub fn engines(&self, cx: &mut Context<Self>) -> Div {
+        let one = |id: &'static str, engine: Engine, cx: &mut Context<Self>| {
+            let on = self.state.prefs.engine == engine;
+            option(id, on, self.t(&format!("onb.engine.{id}")), Some(self.t(&format!("onb.engine.{id}Desc")))).on_click(cx.listener(move |s, _, _, cx| {
+                s.studio.set_prefs(|p| p.engine = engine);
+                cx.notify();
+            }))
+        };
+        div().flex().items_stretch().gap(px(10.)).child(one("studio", Engine::Studio, cx)).child(one("obs", Engine::Obs, cx))
+    }
+    /// Back to OBS only once the app opens again: the engine can't stop before.
+    fn settings_engine(&self, cx: &mut Context<Self>) -> Div {
+        let live = self.desk.as_ref().is_some_and(|d| d.read(cx).busy());
+        let left = self.desk.is_some() && !self.own_engine();
+        card().child(heading(self.t("settings.engine"))).child(self.engines(cx).mt(px(10.))).when(left, |c| {
+            let text = self.t(if live { "settings.engine.restartLive" } else { "settings.engine.restart" });
+            let again = button("restart", !live).child(self.t("settings.engine.restartBtn"));
+            let again = again.when(!live, |b| b.on_click(cx.listener(|s, _, window, cx| s.restart(window, cx))));
+            c.child(callout(text, Tone::Warn).mt(px(14.)).child(div().flex().mt(px(12.)).child(again)))
+        })
+    }
+
+    /// One engine at a time: nothing about the other shows.
+    fn offers_tab(&self, tab: Tab) -> bool {
+        match tab {
+            Tab::Obs => !self.without_obs(),
+            Tab::Studio => self.own_engine() && self.desk.is_some(),
+            _ => true,
+        }
+    }
+    /// The one picked last, if it is still there.
+    fn settings_tab(&self) -> Tab {
+        [self.settings.tab, Tab::Studio, Tab::Obs].into_iter().find(|t| self.offers_tab(*t)).unwrap_or(Tab::Clips)
+    }
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.open = self.state.view == app::View::Panel;
+        if self.settings_tab() == Tab::Studio {
+            self.look_at_studio(cx);
+        }
+        cx.notify();
+    }
+    pub fn open_studio_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.tab = Tab::Studio;
+        self.open_settings(cx);
+    }
+
     fn settings_general(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.state.prefs;
         let developing = cfg!(debug_assertions); // this program is about to be built again
         let languages = div().w(px(220.)).child(self.languages(cx));
+        let tray = if self.own_engine() { "settings.closeToTrayHintStudio" } else { "settings.closeToTrayHint" };
         div()
+            .when(self.state.offers_engine, |d| d.child(self.settings_engine(cx)))
             .child(
                 card()
                     .child(heading(self.t("settings.app")))
                     .child(div().flex().items_center().gap(px(16.)).py(px(10.)).child(div().flex_1().child(self.t("signin.lang"))).child(languages.w_auto()))
                     .child(rule())
-                    .child(self.switch("tray", self.t("settings.closeToTray"), Some(self.t("settings.closeToTrayHint")), p.close_to_tray, true, cx, |s, on, _| {
-                        s.studio.set_prefs(|p| p.close_to_tray = on)
-                    }))
+                    .child(
+                        self.switch("tray", self.t("settings.closeToTray"), Some(self.t(tray)), p.close_to_tray, true, cx, |s, on, _| s.studio.set_prefs(|p| p.close_to_tray = on)),
+                    )
                     .child(rule())
                     .child(self.switch(
                         "login",

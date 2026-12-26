@@ -2,6 +2,7 @@
 //! (https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md): one connection kept alive,
 //! what happens in OBS, and everything Trigglow does there.
 use crate::clips::Failure;
+use crate::own::{self, Done, Job, Seat};
 use crate::ws::{self, Incoming};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
@@ -11,11 +12,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use studio_core::desktop_action::DesktopAction;
 use studio_core::obs_detect::{LinkState, WebsocketConfig};
 use studio_core::obs_events::{ObsEvent, map_obs_event};
 use studio_core::obs_stream::{VideoSettings, fit_video};
 use studio_core::overlay_layout::{Placement, is_legacy_source, scale_placement};
 use studio_core::private_voice::{MONITOR_ONLY, PRIVATE_VOICE_SOURCE, private_voice_settings, private_voice_settings_ok};
+use studio_core::studio::scenes::Overlay;
 use studio_core::text_sources::TextStatus;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
@@ -209,6 +212,11 @@ struct Inner {
     restart: Notify,
     want_meters: AtomicBool,
     auto_replay: AtomicBool,
+    /// OBS isn't the engine in use: it is left alone.
+    resting: AtomicBool,
+    /// Who answers instead.
+    seat: Mutex<Option<UnboundedSender<(Job, own::Answer)>>>,
+    notices: UnboundedSender<Notice>,
 }
 
 /// Cheap to clone: every copy drives the same connection.
@@ -216,8 +224,9 @@ struct Inner {
 pub struct ObsLink(Arc<Inner>);
 
 impl ObsLink {
-    /// Connects and keeps connecting. `target` is asked before every attempt, so a change in OBS's own settings is noticed.
-    pub fn start(target: impl Fn() -> Target + Send + Sync + 'static) -> (ObsLink, UnboundedReceiver<Notice>) {
+    /// Connects and keeps connecting, unless it is `resting`. `target` is asked before every attempt, so a change in OBS's own settings is noticed.
+    pub fn start(target: impl Fn() -> Target + Send + Sync + 'static, resting: bool) -> (ObsLink, UnboundedReceiver<Notice>) {
+        let (notices, inbox) = unbounded_channel();
         let link = ObsLink(Arc::new(Inner {
             client: Mutex::default(),
             status: watch::Sender::new(Status::default()),
@@ -226,9 +235,11 @@ impl ObsLink {
             restart: Notify::new(),
             want_meters: AtomicBool::new(false),
             auto_replay: AtomicBool::new(false),
+            resting: AtomicBool::new(resting),
+            seat: Mutex::default(),
+            notices,
         }));
-        let (notices, inbox) = unbounded_channel();
-        tokio::spawn(link.clone().run(target, notices));
+        tokio::spawn(link.clone().run(target));
         (link, inbox)
     }
 
@@ -258,12 +269,51 @@ impl ObsLink {
         self.0.auto_replay.store(on, Relaxed);
     }
 
-    async fn run(self, target: impl Fn() -> Target, notices: UnboundedSender<Notice>) {
+    /// Whether to leave OBS alone.
+    pub fn rest(&self, on: bool) {
+        if self.0.resting.swap(on, Relaxed) != on {
+            self.reconnect();
+        }
+    }
+    /// From now on, whoever has it is the engine.
+    pub fn seat(&self) -> Seat {
+        let (to, jobs) = unbounded_channel();
+        *self.0.seat.lock().unwrap() = Some(to);
+        self.rest(true);
+        Seat { link: self.clone(), jobs }
+    }
+    pub(crate) fn leave_seat(&self) {
+        *self.0.seat.lock().unwrap() = None;
+        self.set_status(Status::default());
+    }
+    pub(crate) fn seated(&self) -> Option<UnboundedSender<(Job, own::Answer)>> {
+        self.0.seat.lock().unwrap().clone()
+    }
+    pub(crate) fn set_status(&self, now: Status) {
+        self.0.status.send_if_modified(|was| *was != now && (*was = now, true).1);
+    }
+    pub(crate) fn notice(&self, notice: Notice) {
+        let _ = self.0.notices.send(notice);
+    }
+    pub(crate) fn wants_meters(&self) -> bool {
+        self.0.want_meters.load(Relaxed) && self.0.status.borrow().live()
+    }
+
+    async fn run(self, target: impl Fn() -> Target) {
+        let notices = self.0.notices.clone();
         let mut failures = 0;
         while !notices.is_closed() {
+            if self.0.resting.load(Relaxed) {
+                tokio::select! {
+                    () = self.0.wake.notified() => {}
+                    () = notices.closed() => {}
+                }
+                continue;
+            }
             let status = Status { link: LinkState::Connecting, error: self.0.status.borrow().error.clone(), ..Status::default() };
             self.0.status.send_replace(status);
             let ended = match Client::connect(&target()).await {
+                _ if self.0.resting.load(Relaxed) => continue, // told so meanwhile
                 Ok((client, events)) => {
                     failures = 0;
                     *self.0.client.lock().unwrap() = Some(Arc::new(client));
@@ -279,7 +329,9 @@ impl ObsLink {
                 }
                 Err(error) => Status { link: LinkState::Error, error: Some(error), ..Status::default() },
             };
-            self.0.status.send_replace(ended);
+            if self.seated().is_none() {
+                self.0.status.send_replace(ended);
+            }
             let wait = (RETRY * 2u32.pow(failures)).min(MAX_RETRY);
             failures = (failures + 1).min(4);
             tokio::select! {
@@ -372,6 +424,12 @@ impl ObsLink {
 
     /// Scene names in the order of OBS's Scenes dock, and the one on air.
     pub async fn list_scenes(&self) -> Result<(Vec<String>, String), ObsError> {
+        if let Some(own) = self.ask(Job::Scenes).await {
+            return match own? {
+                Done::Scenes(all, now) => Ok((all, now)),
+                _ => Err(ObsError::NotConnected),
+            };
+        }
         let r = self.call("GetSceneList", Value::Null).await?;
         let name = |v: &Value| v.as_str().unwrap_or("").to_owned();
         // OBS lists them bottom to top.
@@ -435,6 +493,13 @@ impl ObsLink {
 
     /// Writes into an OBS text source.
     pub async fn set_text(&self, source: &str, text: &str) -> TextStatus {
+        if let Some(own) = self.ask(Job::Do(DesktopAction::SetText { source: source.to_owned(), text: text.to_owned() })).await {
+            return match own {
+                Ok(_) => TextStatus::Ok,
+                Err(ObsError::Failed("missing")) => TextStatus::Missing,
+                Err(_) => TextStatus::Error,
+            };
+        }
         match self.merge_settings(source, json!({ "text": text })).await {
             Ok(()) => TextStatus::Ok,
             Err(ObsError::Refused(NOT_FOUND, _)) => TextStatus::Missing,
@@ -444,6 +509,9 @@ impl ObsLink {
 
     /// Creates a text source in `scene`, or in the one on air. One that is there already is fine: it just gets filled.
     pub async fn create_text_source(&self, scene: Option<&str>, name: &str, text: &str) -> Result<(), ObsError> {
+        if let Some(own) = self.ask(Job::NewText { name: name.to_owned(), text: text.to_owned() }).await {
+            return own.map(drop);
+        }
         let scene = match scene {
             Some(s) => s.to_owned(),
             None => self.list_scenes().await?.1,
@@ -458,6 +526,15 @@ impl ObsLink {
     /// Adds an overlay as a browser source. It looks the source up by name, so doing it again updates the address (or
     /// adds the same source to another scene) instead of making a second one. `placement` is for a 1920×1080 canvas.
     pub async fn install_browser_source(&self, scene: &str, name: &str, url: &str, placement: Option<Placement>) -> Result<Installed, ObsError> {
+        if self.seated().is_some() {
+            // It has them of its own: only which one it is matters.
+            let which = Overlay::ALL.into_iter().find(|o| o.3 == name).ok_or(ObsError::Failed("invalid_request"))?.0;
+            return match self.ask(Job::Overlay(scene.to_owned(), which)).await {
+                Some(Ok(Done::Overlay(how))) => Ok(how),
+                Some(Err(e)) => Err(e),
+                _ => Err(ObsError::NotConnected),
+            };
+        }
         let existing = self.input(name).await?;
         let canvas = self.canvas_size().await;
         let place = placement.map(|p| scale_placement(p, canvas));
@@ -599,11 +676,20 @@ impl ObsLink {
 
     /// It counts as running once OBS says so: OBS may ask the streamer first (e.g. with an empty scene).
     pub async fn start_replay_buffer(&self) -> Result<(), ObsError> {
+        if let Some(own) = self.ask(Job::StartReplay).await {
+            return own.map(drop);
+        }
         self.call("StartReplayBuffer", Value::Null).await.map(drop)
     }
 
     /// Saves the replay buffer and waits for the file OBS writes.
     pub async fn save_replay(&self) -> Result<PathBuf, ObsError> {
+        if let Some(own) = self.ask(Job::SaveReplay).await {
+            return match own? {
+                Done::File(path) => Ok(path),
+                _ => Err(ObsError::NotConnected),
+            };
+        }
         let mut saved = self.0.saved.subscribe();
         self.call("SaveReplayBuffer", Value::Null).await?;
         match timeout(Duration::from_secs(15), saved.recv()).await {
@@ -646,6 +732,9 @@ impl ObsLink {
     /// Sets the Replay Buffer's length. OBS reads it when the buffer starts, so a running one is started again: what it
     /// had recorded so far is lost.
     pub async fn set_replay_seconds(&self, seconds: u32) -> Result<(), ObsError> {
+        if self.seated().is_some() {
+            return Ok(()); // the editor follows the settings
+        }
         let category = self.output_category().await?;
         self.set_profile(category, "RecRBTime", seconds).await?;
         // OBS also caps the buffer by memory: ~24 Mbps of room, so a long clip isn't cut short. Never lowered.
@@ -669,6 +758,12 @@ impl ObsLink {
 
     /// A tiny (64×36) RGBA frame of what is on air, to measure how much the picture moves.
     pub async fn sample_frame(&self) -> Option<Vec<u8>> {
+        if let Some(own) = self.ask(Job::Picture).await {
+            return match own {
+                Ok(Done::Picture(frame)) => Some(frame),
+                _ => None,
+            };
+        }
         let scene = self.0.status.borrow().scene.clone()?;
         let ask = json!({ "sourceName": scene, "imageFormat": "jpg", "imageWidth": 64, "imageHeight": 36, "imageCompressionQuality": 40 });
         let r = self.call("GetSourceScreenshot", ask).await.ok()?;
@@ -696,7 +791,7 @@ mod tests {
         let target = std::env::var("TRIGGLOW_TEST_OBS").unwrap();
         let (port, password) = target.split_once(':').map_or((target.as_str(), None), |(p, w)| (p, Some(w.to_owned())));
         let target = Target { host: "127.0.0.1".into(), port: port.parse().unwrap(), password };
-        let (obs, mut notices) = ObsLink::start(move || target.clone());
+        let (obs, mut notices) = ObsLink::start(move || target.clone(), false);
         obs.want_meters(true);
         let mut status = obs.status();
         let ready = timeout(Duration::from_secs(10), status.wait_for(|s| s.replay_seconds.is_some())).await.expect("connect").unwrap().clone();

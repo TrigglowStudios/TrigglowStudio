@@ -119,6 +119,11 @@ pub fn load(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this computer has one to load.
+pub fn is_there(dir: &Path) -> bool {
+    if cfg!(windows) { dir.join("bin/64bit/obs.dll").exists() } else { load(dir).is_ok() }
+}
+
 macro_rules! engine {
     ($($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {$(
         $(#[$m])*

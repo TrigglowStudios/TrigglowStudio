@@ -69,6 +69,7 @@ impl Desk {
         if from.disable_ducking != to.disable_ducking {
             set_ducking(!to.disable_ducking);
         }
+        self.seat.replay_failed = false;
         self.later = self.engine.as_mut().is_some_and(|e| !e.set_settings(to));
         let keys = |b: &Broadcast| (b.hotkey_stream.clone(), b.hotkey_record.clone());
         if keys(&from) != keys(to) {

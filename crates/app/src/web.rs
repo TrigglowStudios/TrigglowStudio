@@ -4,7 +4,7 @@ use crate::frames::{self, Frames};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
-use std::cell::{RefCell, RefMut};
+use std::cell::{Cell, RefCell, RefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,10 +28,10 @@ pub struct Place {
 
 /// Cookies and the rest, shared by all the pages that use it.
 #[derive(Clone)]
-pub struct Profile(PathBuf, Rc<RefCell<Option<WebContext>>>);
+pub struct Profile(PathBuf, Rc<RefCell<Option<WebContext>>>, Rc<Cell<bool>>);
 impl Profile {
     pub fn new(folder: PathBuf) -> Profile {
-        Profile(folder, Rc::default())
+        Profile(folder, Rc::default(), Rc::default())
     }
     /// Opened with its first page: the system's web view has to be ready.
     fn open(&self) -> RefMut<'_, WebContext> {
@@ -110,8 +110,9 @@ const SCRIPT: &str = r#"(() => {
   };
 })();"#;
 
-fn agent() -> String {
-    let own = concat!("TrigglowDesktop/", env!("CARGO_PKG_VERSION"));
+/// The panel offers the editor when the engine runs.
+fn agent(engine: bool) -> String {
+    let own = format!("TrigglowDesktop/{}{}", env!("CARGO_PKG_VERSION"), if engine { " TrigglowEngine/1" } else { "" });
     if cfg!(windows) {
         let version = wry::webview_version().unwrap_or_default();
         let major = version.split('.').next().filter(|m| !m.is_empty()).unwrap_or("130");
@@ -124,14 +125,14 @@ fn agent() -> String {
 impl Panel {
     /// Opens `path` with that session. Never while GPUI is lent (inside a render or an `update`): on Windows the web
     /// view attends the window's messages until it is made.
-    pub fn new(handle: RawWindowHandle, place: Place, session: &str, path: &str) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
+    pub fn new(handle: RawWindowHandle, place: Place, session: &str, path: &str, engine: bool) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
         let parent = Parent(sys::parent(handle)?);
         let (asks, mut inbox) = unbounded_channel();
         let trust = place.trust;
         let (said, popup) = (asks.clone(), asks.clone());
         let mut context = place.profile.open();
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_user_agent(agent())
+            .with_user_agent(agent(engine))
             .with_background_color((0x16, 0x13, 0x18, 0xff))
             .with_devtools(cfg!(debug_assertions))
             .with_initialization_script(format!("window.__trigglowPages = {:?};\n{SCRIPT}", frames::ORIGIN))
@@ -161,8 +162,10 @@ impl Panel {
                 let _ = popup.send(Ask::Nav(nav, url));
                 NewWindowResponse::Deny
             });
+        // In WebKit they are the profile's, not the view's: a second panel already has them.
+        let served = place.profile.2.replace(true) && cfg!(target_os = "linux");
         let pages = place.frames.clone();
-        let builder = builder.with_asynchronous_custom_protocol(frames::SCHEME.into(), move |_, req, responder| pages.serve(req, responder));
+        let builder = if served { builder } else { builder.with_asynchronous_custom_protocol(frames::SCHEME.into(), move |_, req, responder| pages.serve(req, responder)) };
         let view = sys::build(builder, &parent, Rule::Panel(trust), asks).map_err(|e| e.to_string())?;
         drop(context);
         let mut panel = Panel { view, _profile: place.profile, api: place.api, at: (0, 0, 0, 0), shown: true };
@@ -180,7 +183,7 @@ impl Panel {
         let (profile, rule) = if ours { (&place.profile, Rule::Dock(place.web.clone())) } else { (&place.strangers, Rule::Anywhere) };
         let mut context = profile.open();
         let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((0x11, 0x0f, 0x13, 0xff)).with_devtools(cfg!(debug_assertions));
-        let builder = if ours { builder.with_user_agent(agent()) } else { builder };
+        let builder = if ours { builder.with_user_agent(agent(true)) } else { builder };
         let builder = builder.with_url(url).with_new_window_req_handler(move |url, _| {
             if Rule::Anywhere.judge(&url) == Nav::Allow {
                 let _ = popup.send(Ask::Nav(Nav::External, url));
@@ -212,6 +215,11 @@ impl Panel {
 
     pub fn load(&self, url: &str) {
         let _ = self.view.load_url(url);
+    }
+    /// The page it is on, without the site.
+    pub fn at(&self) -> String {
+        let at = self.view.url().ok().and_then(|u| url::Url::parse(&u).ok()).filter(|u| u.path().starts_with("/app"));
+        at.map_or_else(|| "/app".into(), |u| u[url::Position::BeforePath..].to_owned())
     }
     pub fn back(&self) {
         let _ = self.view.go_back();

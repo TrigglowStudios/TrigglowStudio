@@ -1,6 +1,6 @@
 //! The window: the title bar and, under it, the screen that is due.
-use crate::desk::Desk;
 use crate::desk::output::Rebound;
+use crate::desk::{self, Desk};
 use crate::hotkeys::{CLIP, Hotkeys, Problem};
 use crate::native;
 use crate::obs_card::ObsCard;
@@ -16,7 +16,7 @@ use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use studio_core::config;
+use studio_core::config::{self, Engine};
 use studio_core::nav::{Nav, classify};
 use studio_core::obs_detect::LinkState;
 use studio_core::texts::{tr, tr_with};
@@ -48,7 +48,7 @@ pub struct Shell {
     window: AnyWindowHandle,
     /// A page of ours in the panel is recording a shortcut.
     capturing_in_page: bool,
-    /// The broadcast editor, once it has been opened, and whether it is what shows.
+    /// The broadcast editor, once its engine has started, and whether it is what shows.
     pub desk: Option<Entity<Desk>>,
     pub editing: bool,
     /// Closed to the tray.
@@ -220,8 +220,52 @@ impl Shell {
         tr_with(self.state.locale, key, vars).into()
     }
 
+    /// The app's own engine is the chosen one: nothing about OBS shows.
+    pub fn own_engine(&self) -> bool {
+        self.state.offers_engine && self.state.prefs.engine == Engine::Studio
+    }
+
+    /// Ours is chosen, or goes on until the app opens again.
+    pub fn without_obs(&self) -> bool {
+        self.own_engine() || self.desk.is_some()
+    }
+
+    /// The engine starts as soon as somebody is in, and goes on until the app closes: some of what OBS is made of can't
+    /// start twice.
+    fn start_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desk.is_some() || !self.own_engine() || self.state.user.is_none() {
+            return;
+        }
+        let (studio, locale, web) = (self.studio.clone(), self.state.locale, self.place.clone());
+        let desk = cx.new(|cx| Desk::new(studio, locale, web, window, cx));
+        cx.subscribe(&desk, |s, _, _: &Rebound, cx| s.bind_hotkeys(cx)).detach();
+        cx.subscribe(&desk, |s, _, _: &desk::Settings, cx| s.open_studio_settings(cx)).detach();
+        cx.observe(&desk, |s, _, cx| {
+            if s.settings.open {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.desk = Some(desk);
+        self.reopen_panel();
+        self.refresh(cx);
+    }
+
+    /// The panel is told about the engine when it opens: it offers the editor from then on.
+    fn reopen_panel(&mut self) {
+        if let Some(panel) = self.panel.take() {
+            self.next_page.get_or_insert_with(|| panel.at());
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.state = self.studio.state();
+        if let Some(desk) = &self.desk {
+            let seconds = self.state.prefs.clip_enabled.then(|| self.state.prefs.clip_seconds.unwrap_or(30));
+            desk.update(cx, |d, _| d.keep_replay(seconds));
+        } else if self.own_engine() && self.state.user.is_some() {
+            self.with_window(cx, Self::start_engine);
+        }
         if self.state.view == View::Onboarding {
             self.onboarding_follow(cx);
         }
@@ -234,7 +278,7 @@ impl Shell {
         match event {
             Event::Open(url) => cx.open_url(&url),
             Event::Notify(note) => self.notify(note, cx),
-            Event::Settings => self.settings.open = self.state.view == View::Panel,
+            Event::Settings => self.open_settings(cx),
             Event::Capture(on) => {
                 self.capturing_in_page = on;
                 if on {
@@ -261,8 +305,8 @@ impl Shell {
                 }
                 self.linking = None;
                 (self.settings.open, self.editing) = (false, false);
-                if let Some(desk) = self.desk.take() {
-                    desk.update(cx, |d, cx| d.power_off(cx));
+                if let Some(desk) = &self.desk {
+                    desk.update(cx, |d, cx| d.signed(cx));
                 }
                 self.session = token;
             }
@@ -349,9 +393,10 @@ impl Shell {
         let (Some(session), Ok(handle)) = (self.session.clone(), raw_window_handle::HasWindowHandle::window_handle(window)) else { return };
         let (handle, place) = (handle.as_raw(), self.place.clone());
         let page = self.next_page.take().unwrap_or_else(|| "/app".into());
+        let engine = self.desk.is_some();
         self.opening = true;
         cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
-            let made = Panel::new(handle, place, &session, &page);
+            let made = Panel::new(handle, place, &session, &page, engine);
             let asks = this.update(cx, |s, cx| {
                 s.opening = false;
                 if made.is_ok() {
@@ -360,6 +405,11 @@ impl Shell {
                 match made {
                     // Somebody signed out meanwhile, or in as another: it opens anew.
                     Ok(_) if s.session.as_ref() != Some(&session) => None,
+                    // Or the engine started.
+                    Ok(_) if s.desk.is_some() != engine => {
+                        s.next_page.get_or_insert(page);
+                        None
+                    }
                     Ok((panel, asks)) => {
                         if let Some(page) = s.next_page.take() {
                             panel.load(&format!("{}{page}", s.place.web));
@@ -390,12 +440,15 @@ impl Shell {
                 let studio = self.studio.clone();
                 tokio::spawn(async move { studio.refresh_locale(true).await });
             }
-            Ask::Settings => {
-                self.settings.open = self.state.view == View::Panel;
-                cx.notify();
-            }
+            Ask::Settings => self.open_settings(cx),
+            Ask::Editor if self.desk.is_none() => {}
             Ask::Editor => {
                 self.editing = self.state.view == View::Panel;
+                self.with_window(cx, |s, window, cx| {
+                    if let Some(desk) = &s.desk {
+                        desk.update(cx, |d, cx| d.focus(window, cx));
+                    }
+                });
                 self.web(Panel::back); // the page it was opened from, for when it closes
                 cx.notify();
             }
@@ -484,7 +537,8 @@ impl Shell {
         }
         menu.push(item(Pick::Quit, "tray.quit"));
         let obs = if self.state.obs.link == LinkState::Connected { "tray.obs.connected" } else { "tray.obs.off" };
-        Look { tip: format!("Trigglow Studio — {}", t(obs)), menu }
+        let tip = if self.own_engine() { "Trigglow Studio".into() } else { format!("Trigglow Studio — {}", t(obs)) };
+        Look { tip, menu }
     }
 
     fn on_tray(&mut self, pick: Pick, cx: &mut Context<Self>) {
@@ -499,7 +553,7 @@ impl Shell {
             }
             Pick::Open => {}
             Pick::Stream => self.open_page("/app#stream-info"),
-            Pick::Settings => self.settings.open = self.state.view == View::Panel,
+            Pick::Settings => self.open_settings(cx),
         }
         self.show(cx);
     }
@@ -556,20 +610,6 @@ impl Render for Shell {
             panel.show(in_panel && !self.settings.open && !self.editing && !self.hidden);
         }
         let editing = in_panel && self.editing && !self.settings.open;
-        if editing && self.desk.is_none() {
-            let (studio, locale, web) = (self.studio.clone(), self.state.locale, self.place.clone());
-            let desk = cx.new(|cx| Desk::new(studio, locale, web, window, cx));
-            desk.update(cx, |d, cx| d.focus(window, cx));
-            cx.subscribe(&desk, |s, _, _: &Rebound, cx| s.bind_hotkeys(cx)).detach();
-            cx.observe(&desk, |s, _, cx| {
-                if s.settings.open {
-                    cx.notify();
-                }
-            })
-            .detach();
-            self.desk = Some(desk);
-            self.bind_hotkeys(cx);
-        }
         if let Some(desk) = &self.desk {
             desk.update(cx, |d, cx| d.show(editing && !self.hidden, self.state.locale, window, cx));
         }

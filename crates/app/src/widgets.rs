@@ -68,6 +68,26 @@ pub fn dot(color: impl Into<Hsla>) -> Div {
 pub fn rule() -> Div {
     div().w_full().h(px(1.)).bg(line())
 }
+/// One of a few ways of doing something, side by side.
+pub fn option(id: &'static str, on: bool, name: SharedString, under: Option<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .px(px(14.))
+        .py(px(11.))
+        .rounded(px(10.))
+        .border_1()
+        .map(|b| if on { b.border_color(rgb(ACCENT)).bg(rgba(0xa18aff14)) } else { b.border_color(line()).hover(|s| s.border_color(rgba(0xffffff33))) })
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .role(Role::RadioButton)
+        .aria_selected(on)
+        .focus_visible(|s| s.border_color(rgb(ACCENT)))
+        .child(div().line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(name))
+        .children(under.map(|text| hint(text).mt(px(2.))))
+}
 pub fn checkbox(on: bool) -> Div {
     div()
         .flex()

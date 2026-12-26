@@ -83,26 +83,31 @@ impl Shell {
                     .child(small("reload", "reload", true).on_click(cx.listener(|s, _, _, _| s.reload()))),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .mr(px(4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(line())
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(obs.1)
-                    .child(div().size(px(7.)).rounded_full().bg(obs.0))
-                    .child("OBS"),
-            )
+            .when(!self.without_obs(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .mr(px(4.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(line())
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(obs.1)
+                        .child(div().size(px(7.)).rounded_full().bg(obs.0))
+                        .child("OBS"),
+                )
+            })
             .child(small("settings", "settings", panel).on_click(cx.listener(|s, _, _, cx| {
-                s.settings.open = s.state.view == View::Panel && !s.settings.open;
-                cx.notify();
+                if std::mem::take(&mut s.settings.open) {
+                    cx.notify();
+                } else {
+                    s.open_settings(cx);
+                }
             })))
             .child(
                 div()

@@ -436,6 +436,19 @@ impl Editor {
         self.keep("");
         self.put_overlay(overlay);
     }
+    /// In that scene, whichever is being edited: whether the overlay is new, and whether it wasn't in the scene. None: no such scene.
+    pub fn add_overlay_to(&mut self, scene: &str, overlay: Overlay) -> Option<(bool, bool)> {
+        let id = self.scene_named(scene)?.id.clone();
+        let count = |e: &Editor| (e.collection.sources.len(), e.scene_by_id(&id).map_or(0, |s| s.items.len()));
+        let (before, editing) = (count(self), self.scene().name.clone());
+        self.keep("");
+        self.collection.current = scene.to_owned();
+        self.put_overlay(overlay);
+        self.collection.current = editing;
+        self.settle();
+        let after = count(self);
+        Some((after.0 > before.0, after.1 > before.1))
+    }
     fn put_overlay(&mut self, overlay: Overlay) {
         let canvas = self.collection.canvas;
         let place = overlay_placement(&format!("/overlay/x{}", overlay.suffix())).map(|p| scale_placement(p, (canvas.width as u32, canvas.height as u32)));

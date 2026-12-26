@@ -8,6 +8,7 @@ use crate::link::{ApiLink, LinkEvent, spotify_uri};
 use crate::local_server::{LocalServer, Options as ServerOptions, PORT, load_or_create_token};
 use crate::now_playing::follow_music;
 use crate::obs::{Installed, Notice, ObsError, ObsLink, Status, Target};
+use crate::own::{Job, Seat};
 use crate::signin::sign_in;
 use crate::updater::{HowInstalled, Update, Updater};
 use crate::{now_ms, secret};
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use studio_core::clip_encode::CLIP_MAX_BYTES_FALLBACK;
-use studio_core::config::{CLIP_TITLE_DEFAULT, Config, Prefs, UploadMode};
+use studio_core::config::{CLIP_TITLE_DEFAULT, Config, Engine, Prefs, UploadMode};
 use studio_core::desktop_action::DesktopAction;
 use studio_core::game_highlights::default_highlights_dir;
 use studio_core::highlight::Sensitivity;
@@ -50,6 +51,8 @@ pub struct Options {
     pub os_locale: Option<String>,
     /// None: it doesn't update itself.
     pub installed: Option<HowInstalled>,
+    /// This computer can run the engine of the app.
+    pub engine: bool,
 }
 
 /// What only the window can do.
@@ -146,6 +149,8 @@ pub struct State {
     pub detect: Option<ObsDetect>,
     pub target: ManualObs,
     pub prefs: Prefs,
+    /// The app's own engine can be chosen: this computer runs it, and the account may.
+    pub offers_engine: bool,
     pub clip: Progress,
     pub limits: ClipLimits,
     pub length: Option<LengthStatus>,
@@ -245,6 +250,11 @@ fn session_file(dir: &Path) -> PathBuf {
     dir.join("session")
 }
 
+/// The app's own engine is the one in use, if this computer can run it.
+fn own_engine(p: &Prefs) -> bool {
+    p.engine == Engine::Studio && p.studio_access
+}
+
 impl Studio {
     /// Call it on the tokio runtime.
     pub async fn start(o: Options) -> (Studio, mpsc::UnboundedReceiver<Event>) {
@@ -290,12 +300,16 @@ impl Studio {
             config,
         }));
         let changed = watch::Sender::new(());
+        let resting = o.engine && own_engine(&m.lock().unwrap().config.prefs);
         let (shared, tick) = (m.clone(), changed.clone());
-        let (obs, notices) = ObsLink::start(move || {
-            let target = find_target(&shared);
-            tick.send_replace(());
-            target
-        });
+        let (obs, notices) = ObsLink::start(
+            move || {
+                let target = find_target(&shared);
+                tick.send_replace(());
+                target
+            },
+            resting,
+        );
         let studio = Studio(Arc::new(Inner {
             obs_status: obs.status(),
             updater: Updater::new(o.installed.clone(), &o.api, &o.data_dir, o.trust),
@@ -371,6 +385,7 @@ impl Studio {
             detect: m.detect.clone(),
             target: ManualObs { manual: to.manual, host: to.host.clone(), port: to.port, has_password: !to.password.stored.is_empty() },
             prefs: m.config.prefs.clone(),
+            offers_engine: self.0.o.engine && m.config.prefs.studio_access,
             clip: self.0.clip_progress.borrow().clone(),
             limits: m.limits.clone(),
             length: m.length,
@@ -384,6 +399,10 @@ impl Studio {
 
     pub(crate) fn obs(&self) -> &ObsLink {
         &self.0.obs
+    }
+    /// For the editor, when its engine starts.
+    pub fn seat(&self) -> Seat {
+        self.0.obs.seat()
     }
     pub(crate) fn updater(&self) -> &Updater {
         &self.0.updater
@@ -446,6 +465,8 @@ impl Studio {
         let p = self.m().config.prefs.clone();
         let i = &self.0;
         i.obs.auto_start_replay(p.clip_enabled);
+        // An engine that runs goes on until the app closes.
+        i.obs.rest(i.obs.seated().is_some() || i.o.engine && own_engine(&p));
         let set = |to: &watch::Sender<Option<Sensitivity>>, v| to.send_if_modified(|now| std::mem::replace(now, v) != v);
         set(&i.sensitivity, p.auto_highlights.filter(|_| p.clip_enabled));
         let dir = if p.game_highlights_dir.is_empty() { default_highlights_dir() } else { PathBuf::from(&p.game_highlights_dir) };
@@ -537,7 +558,7 @@ impl Studio {
     async fn first_steps(&self) {
         let (detect, open_obs) = {
             let p = &self.m().config.prefs;
-            (p.cs2_detect, p.open_obs_on_launch)
+            (p.cs2_detect, p.open_obs_on_launch && !(self.0.o.engine && own_engine(p)))
         };
         if let Some(server) = self.0.server.as_ref().filter(|_| detect) {
             let (port, token) = (server.port(), self.0.cs2_token.clone());
@@ -664,7 +685,7 @@ impl Studio {
             m.config.prefs.studio_access != me.studio_allowed
         };
         if access {
-            self.save(|c| c.prefs.studio_access = me.studio_allowed);
+            self.set_prefs(|p| p.studio_access = me.studio_allowed);
         }
         self.0.changed.send_replace(());
         self.spawn(|s| async move { s.refresh_limits().await });
@@ -897,6 +918,9 @@ impl Studio {
         let connected = self.connected();
         if connected && (self.0.obs_status.borrow().replay_active == Some(true) || self.0.obs.start_replay_buffer().await.is_ok()) {
             return "started";
+        }
+        if self.0.obs.seated().is_some() {
+            return "error"; // not OBS's doing
         }
         if connected && !restart {
             return "needs_restart";
@@ -1297,6 +1321,9 @@ impl Studio {
     async fn act(&self, action: DesktopAction) -> Result<(), ObsError> {
         use DesktopAction::*;
         let obs = &self.0.obs;
+        if let Some(own) = obs.ask(Job::Do(action.clone())).await {
+            return own.map(drop);
+        }
         match action {
             SwitchScene(scene) => obs.switch_scene(&scene).await,
             SetSourceVisible { scene, source, visible } => obs.set_source_visible(&scene, &source, visible).await,
@@ -1416,6 +1443,7 @@ mod tests {
             trust: Trust { dev: false, localhost: true },
             os_locale: Some("es-ES".into()),
             installed: None,
+            engine: false,
         };
         let (studio, mut events) = Studio::start(options(&origin)).await;
         let state = until(&studio, "in the first setup", |s| s.view == View::Onboarding).await;

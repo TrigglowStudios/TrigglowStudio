@@ -501,6 +501,7 @@ impl Desk {
                         icon_btn("docks", "sidebar", t("studio.docks"), 36.)
                             .on_click(cx.listener(|d, e: &ClickEvent, window, cx| d.open_menu(d.docks_menu(), e.position(), window, cx))),
                     )
+                    .child(icon_btn("settings", "settings", t("studio.settings"), 36.).on_click(cx.listener(|_, _, _, cx| cx.emit(super::Settings))))
                     .child(
                         btn("studio-mode", on)
                             .when(studio_mode, |b| b.bg(rgba(0xa18aff29)).border_color(rgba(0xa18aff8c)).text_color(rgb(0xe6deff)))

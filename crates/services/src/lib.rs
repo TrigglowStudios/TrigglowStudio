@@ -11,6 +11,7 @@ pub mod link;
 pub mod local_server;
 pub mod now_playing;
 pub mod obs;
+pub mod own;
 pub mod secret;
 pub mod signin;
 pub mod updater;

@@ -15,11 +15,12 @@ enum Step {
     #[default]
     Welcome,
     Account,
+    Engine,
     Obs,
     Overlays,
     Done,
 }
-const STEPS: [Step; 5] = [Step::Welcome, Step::Account, Step::Obs, Step::Overlays, Step::Done];
+const STEPS: [Step; 6] = [Step::Welcome, Step::Account, Step::Engine, Step::Obs, Step::Overlays, Step::Done];
 
 #[derive(Default)]
 pub struct Onboarding {
@@ -77,14 +78,25 @@ impl Shell {
         }
     }
 
+    /// Which engine is only asked where there are two; with ours, OBS has nothing to do here.
+    fn steps(&self) -> Vec<Step> {
+        let there = |s: &Step| match s {
+            Step::Engine => self.state.offers_engine,
+            Step::Obs | Step::Overlays => !self.own_engine(),
+            _ => true,
+        };
+        STEPS.into_iter().filter(there).collect()
+    }
+
     fn go(&mut self, by: isize, cx: &mut Context<Self>) {
-        let at = STEPS.iter().position(|s| *s == self.onboarding.step).unwrap_or(0) as isize + by;
-        if at as usize >= STEPS.len() {
+        let steps = self.steps();
+        let at = steps.iter().position(|s| *s == self.onboarding.step).unwrap_or(0) as isize + by;
+        if at as usize >= steps.len() {
             self.onboarding = Onboarding::default();
             let studio = self.studio.clone();
             tokio::spawn(async move { studio.finish_onboarding().await });
         } else {
-            self.onboarding.step = STEPS[at as usize];
+            self.onboarding.step = steps[at as usize];
             self.menu = None;
             self.onboarding_follow(cx);
         }
@@ -133,8 +145,9 @@ impl Shell {
 
     pub fn onboarding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let o = &self.onboarding;
-        let at = STEPS.iter().position(|s| *s == o.step).unwrap_or(0);
-        let bars = STEPS.iter().enumerate().map(|(n, _)| {
+        let steps = self.steps();
+        let at = steps.iter().position(|s| *s == o.step).unwrap_or(0);
+        let bars = steps.iter().enumerate().map(|(n, _)| {
             let color = if n == at {
                 rgb(ACCENT)
             } else if n < at {
@@ -147,6 +160,7 @@ impl Shell {
         let step = match o.step {
             Step::Welcome => self.step_welcome(),
             Step::Account => self.step_account(cx),
+            Step::Engine => self.step_head("engine").child(self.engines(cx)),
             Step::Obs => self.step_obs(cx),
             Step::Overlays => self.step_overlays(cx),
             Step::Done => self.step_done(),
@@ -175,7 +189,7 @@ impl Shell {
                     .pt(px(28.))
                     .pb(px(18.))
                     .role(Role::ProgressIndicator)
-                    .aria_label(self.t_with("onb.step", &[("n", &(at + 1).to_string()), ("total", &STEPS.len().to_string())]))
+                    .aria_label(self.t_with("onb.step", &[("n", &(at + 1).to_string()), ("total", &steps.len().to_string())]))
                     .flex()
                     .gap(px(6.))
                     .children(bars),
@@ -416,11 +430,15 @@ impl Shell {
     fn step_done(&self) -> Div {
         let mark = |ok| if ok { Mark::Ok } else { Mark::Unknown };
         let (user, obs, installed) = (&self.state.user, self.obs_connected(), self.onboarding.installed);
-        let rows = [
+        let mut rows = vec![
             (mark(user.is_some()), user.as_ref().map_or_else(|| self.t("onb.done.noAccount"), |u| self.t_with("onb.account.done", &[("user", u)]))),
             (mark(obs), self.t(if obs { "onb.obs.check.connected" } else { "onb.done.noObs" })),
             (mark(installed > 0), if installed > 0 { self.t_with("onb.done.overlays", &[("n", &installed.to_string())]) } else { self.t("onb.done.noOverlays") }),
         ];
+        if self.own_engine() {
+            rows.truncate(1);
+            rows.push((mark(self.desk.is_some()), self.t("onb.done.studio")));
+        }
         card().items_center().child(logo(72., 16.).mb(px(14.))).child(self.step_head("done").p_0().border_0().items_center().text_center()).child(self.checks(rows).w_full().mb_0())
     }
 }

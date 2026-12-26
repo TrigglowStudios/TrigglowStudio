@@ -7,6 +7,7 @@ mod menu;
 pub mod output;
 mod pane;
 mod projectors;
+mod seat;
 mod view;
 mod windows;
 
@@ -76,7 +77,12 @@ pub enum Power {
     Off(String),
 }
 
+/// It asks for the broadcast's settings.
+pub struct Settings;
+impl EventEmitter<Settings> for Desk {}
+
 pub struct Desk {
+    seat: seat::Mine,
     screens: [Screen; 2],
     projectors: Vec<projectors::Projector>,
     // After its displays.
@@ -140,7 +146,7 @@ fn engine_locale(l: Locale) -> &'static str {
 }
 
 /// Where the engine is: next to the app, or anywhere while developing. Linux has the system's.
-fn engine_dir() -> PathBuf {
+pub fn engine_dir() -> PathBuf {
     let named = std::env::var_os("TRIGGLOW_OBS_DIR").filter(|_| cfg!(debug_assertions)).map(PathBuf::from);
     named.or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("engine"))).unwrap_or_default()
 }
@@ -184,6 +190,7 @@ impl Desk {
             projectors: Vec::new(),
             engine: None,
             power: Power::Starting,
+            seat: seat::Mine::new(studio.seat()),
             docks: Docks::new(web, studio.docks_away()),
             studio,
             locale,
@@ -203,7 +210,7 @@ impl Desk {
             copied_filters: None,
             save_at: None,
             ticks: 0,
-            shown: true,
+            shown: false,
             focus: cx.focus_handle(),
             window: window.window_handle(),
         }
@@ -284,7 +291,7 @@ impl Desk {
         }
         let Some(engine) = &mut self.engine else { return };
         let mut redraw = second || !signals.is_empty();
-        if self.shown {
+        if self.shown || self.live || self.recording {
             let levels = engine.levels();
             // A silent mixer isn't drawn again.
             redraw |= levels.iter().any(|(id, db)| *db > -60. || self.levels.get(id).is_some_and(|was| *was > -60.));
@@ -296,12 +303,14 @@ impl Desk {
             self.recording = engine.active(Out::Record);
         }
         signals.into_iter().for_each(|s| self.on_signal(s));
+        self.serve(second, cx);
         if redraw && self.shown {
             cx.notify();
         }
     }
 
     fn on_signal(&mut self, Signal(out, what): Signal) {
+        self.tell_signal(out, &what);
         let file = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
         match (out, what) {
             (Out::Replay, _) => {}
@@ -375,6 +384,7 @@ impl Desk {
         if let Some(engine) = &mut self.engine {
             engine.show(&mut self.editor);
         }
+        self.tell_changes();
         self.point();
         self.check_projectors(cx);
         self.save_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
@@ -408,6 +418,7 @@ impl Desk {
         let canvas = self.editor.collection.canvas;
         self.editor = Editor::new(self.files.read(canvas).unwrap_or_else(|| starter(self.locale, canvas)), HERE);
         self.mouse = Mouse::default();
+        self.seat.forget();
         self.changed(cx);
         self.find_held(cx);
         cx.emit(output::Rebound);
@@ -446,6 +457,14 @@ impl Desk {
             self.place(PROGRAM, None, window);
             self.docks.hide_but(|_| false);
         }
+    }
+    /// Somebody else signed in, or nobody is: the engine goes on with their overlays, or none.
+    pub fn signed(&mut self, cx: &mut Context<Self>) {
+        self.docks.close_all(cx);
+        if let Some(engine) = &mut self.engine {
+            engine.set_overlays(self.studio.overlay_base());
+        }
+        self.changed(cx);
     }
 
     /// Where that is on the canvas, and canvas pixels per pixel.

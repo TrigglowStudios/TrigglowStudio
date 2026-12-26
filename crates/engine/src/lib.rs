@@ -5,8 +5,8 @@ mod output;
 mod preview;
 mod properties;
 
-pub use ffi::Target;
 use ffi::*;
+pub use ffi::{Target, is_there};
 pub use output::{Out, Signal, What};
 pub use preview::{Display, Marks, Picture, Shows};
 pub use properties::devices;
@@ -176,6 +176,8 @@ pub struct Engine {
     on_air: Option<String>,
     transition: Option<(&'static str, Owned)>,
     outputs: output::Outputs,
+    /// The outputs and the picture are still made with settings from before.
+    behind: bool,
     signals: Receiver<Signal>,
     signal: Sender<Signal>,
     scenes: HashMap<String, LiveScene>,
@@ -226,6 +228,7 @@ impl Engine {
             on_air: None,
             transition: None,
             outputs: Default::default(),
+            behind: false,
             signals,
             signal,
             scenes: HashMap::new(),
@@ -331,12 +334,18 @@ impl Engine {
             remux: false,
             ..s.clone()
         };
-        if made_of(&from) == made_of(to) {
+        self.behind |= made_of(&from) != made_of(to);
+        self.catch_up()
+    }
+    /// What had to wait for everything to end, once it has. False: not yet.
+    pub fn catch_up(&mut self) -> bool {
+        if !self.behind {
             return true;
         }
         if self.outputs.any_active() {
             return false;
         }
+        self.behind = false;
         self.outputs.clear();
         if let Err(e) = self.reset_video() {
             eprintln!("[engine] {e}");

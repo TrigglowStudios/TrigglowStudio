@@ -89,6 +89,7 @@ fn main() {
         trust: site.trust,
         os_locale: sys_locale::get_locale(),
         installed: HowInstalled::find(),
+        engine: studio_engine::is_there(&desk::engine_dir()),
     };
     let (studio, events) = runtime.block_on(Studio::start(options));
     studio.open_packs(packs);
