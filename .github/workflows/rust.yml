@@ -1,0 +1,64 @@
+# The Rust version of Trigglow Studio: checks, and the technical test run on a real Windows with screenshots.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.*", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.*", ".github/workflows/rust.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-windows-
+      - run: cargo build --workspace --locked
+      - name: Get OBS (pinned)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://cdn-fastly.obsproject.com/downloads/OBS-Studio-32.1.0-Windows-x64.zip -OutFile obs.zip
+          if ((Get-FileHash obs.zip).Hash -ne '7C742F250DC1355CA4A7CCFBCD07A1B63F53EA46F4E052BCE2426D8D324EE90D') { throw 'obs.zip: wrong SHA-256' }
+          Expand-Archive obs.zip obs
+      - name: Run the technical test
+        shell: pwsh
+        run: |
+          $env:TRIGGLOW_OBS_DIR = "$PWD/obs"
+          $env:PATH = "$PWD\obs\bin\64bit;$env:PATH"
+          $env:RUST_BACKTRACE = '1'
+          New-Item -ItemType Directory shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$PWD/shots/$name.png")
+          }
+          $failed = $false
+          foreach ($off in 'false', 'true') {
+            $env:GPUI_DISABLE_DIRECT_COMPOSITION = $off
+            $p = Start-Process target/debug/spike.exe -PassThru -RedirectStandardError "shots/no-composition-$off.log" -RedirectStandardOutput "shots/no-composition-$off.out"
+            Start-Sleep 25
+            Shot "no-composition-$off"
+            if ($p.HasExited) { Write-Host "exited: $($p.ExitCode)"; $failed = $true }
+            else { Get-Process spike, msedgewebview2, obs-browser-page -ErrorAction SilentlyContinue | Format-Table Name, WorkingSet64, CPU; Stop-Process $p }
+            Get-Content "shots/no-composition-$off.log" -Tail 60
+          }
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-shots
+          path: shots
