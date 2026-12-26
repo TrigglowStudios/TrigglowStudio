@@ -6066,6 +6066,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "studio-engine"
+version = "0.0.0"
+dependencies = [
+ "image",
+ "libloading",
+ "serde_json",
+ "studio-core",
+]
+
+[[package]]
 name = "studio-services"
 version = "0.0.0"
 dependencies = [

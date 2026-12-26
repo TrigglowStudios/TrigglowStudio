@@ -19,8 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libxkbcommon-x11-dev
-      - run: cargo test -p studio-core -p studio-services -p trigglow-studio --locked
-      - run: cargo clippy -p studio-core -p studio-services -p trigglow-studio --all-targets --locked -- -D warnings
+      - run: cargo test -p studio-core -p studio-services -p studio-engine -p trigglow-studio --locked
+      - run: cargo clippy -p studio-core -p studio-services -p studio-engine -p trigglow-studio --all-targets --locked -- -D warnings
 
   windows:
     runs-on: windows-latest
@@ -35,7 +35,7 @@ jobs:
             target
           key: rust-windows-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-windows-
-      - run: cargo test -p studio-core -p studio-services -p trigglow-studio --locked
+      - run: cargo test -p studio-core -p studio-services -p studio-engine -p trigglow-studio --locked
       - run: cargo build --workspace --locked
       - name: Get OBS (pinned)
         shell: pwsh
@@ -110,6 +110,15 @@ jobs:
           }
           Stop-Process $p -ErrorAction SilentlyContinue
           exit $code
+      - name: Show, record and encode with the engine
+        shell: pwsh
+        run: |
+          $env:TRIGGLOW_OBS_DIR = "$PWD/obs"
+          $env:TRIGGLOW_TEST_SHOTS = "$PWD/shots/engine"
+          $env:PATH = "$PWD\obs\bin\64bit;$env:PATH"
+          New-Item -ItemType Directory -Force target/debug/deps | Out-Null
+          Copy-Item obs/bin/64bit/obs-ffmpeg-mux.exe target/debug/deps/
+          cargo test -p studio-engine --locked -- --ignored --nocapture
       - name: Run the technical test
         shell: pwsh
         run: |

@@ -22,6 +22,25 @@ pub enum Field {
     Files,
 }
 
+/// One of them, to be drawn and changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Property {
+    pub name: String,
+    pub label: String,
+    pub hint: String,
+    pub field: Field,
+    pub enabled: bool,
+    pub value: Value,
+    /// Of a list: each value and what it is called.
+    pub items: Vec<(Value, String)>,
+    /// Of a number: least, most and step.
+    pub range: (f64, f64, f64),
+    /// A path to a folder, not to a file.
+    pub folder: bool,
+    /// Which files, as [`file_filters`] reads it.
+    pub filter: String,
+}
+
 impl Field {
     /// From `obs_property_type` and the kind within it; None: not shown.
     pub fn of(kind: u32, within: u32) -> Option<Field> {
