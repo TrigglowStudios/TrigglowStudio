@@ -18,8 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test -p studio-core --locked
-      - run: cargo clippy -p studio-core --all-targets --locked -- -D warnings
+      - run: cargo test -p studio-core -p studio-services --locked
+      - run: cargo clippy -p studio-core -p studio-services --all-targets --locked -- -D warnings
 
   windows:
     runs-on: windows-latest
@@ -34,7 +34,7 @@ jobs:
             target
           key: rust-windows-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-windows-
-      - run: cargo test -p studio-core --locked
+      - run: cargo test -p studio-core -p studio-services --locked
       - run: cargo build --workspace --locked
       - name: Get OBS (pinned)
         shell: pwsh
@@ -42,13 +42,36 @@ jobs:
           Invoke-WebRequest https://cdn-fastly.obsproject.com/downloads/OBS-Studio-32.1.0-Windows-x64.zip -OutFile obs.zip
           if ((Get-FileHash obs.zip).Hash -ne '7C742F250DC1355CA4A7CCFBCD07A1B63F53EA46F4E052BCE2426D8D324EE90D') { throw 'obs.zip: wrong SHA-256' }
           Expand-Archive obs.zip obs
+      - name: Drive a real OBS
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse obs obs-driven
+          $cfg = "$PWD/obs-driven/config/obs-studio"
+          New-Item -ItemType Directory shots, "$cfg/plugin_config/obs-websocket", "$cfg/basic/profiles/T", rec | Out-Null
+          "[General]`nFirstRun=true`n[Basic]`nProfile=T`nProfileDir=T`nSceneCollection=T`nSceneCollectionFile=T" | Set-Content "$cfg/user.ini", "$cfg/global.ini"
+          "[General]`nName=T`n[Output]`nMode=Simple`n[SimpleOutput]`nFilePath=$($PWD.Path.Replace('\', '/'))/rec`nRecRB=true`nRecRBTime=20`nRecQuality=Small`nRecEncoder=x264`nStreamEncoder=x264" | Set-Content "$cfg/basic/profiles/T/basic.ini"
+          '{"alerts_enabled":false,"auth_required":true,"first_load":false,"server_enabled":true,"server_password":"prueba123","server_port":4477}' | Set-Content "$cfg/plugin_config/obs-websocket/config.json"
+          $p = Start-Process "$PWD/obs-driven/bin/64bit/obs64.exe" '--portable --multi --disable-shutdown-check --disable-updater' -WorkingDirectory "$PWD/obs-driven/bin/64bit" -PassThru
+          foreach ($i in 1..40) { Start-Sleep 1; if (Get-NetTCPConnection -LocalPort 4477 -State Listen -ErrorAction SilentlyContinue) { break } }
+          Start-Sleep 3
+          $env:TRIGGLOW_TEST_OBS = '4477:prueba123'
+          cargo test -p studio-services --locked -- --ignored --nocapture drives_a_real_obs
+          $code = $LASTEXITCODE
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/shots/obs.png")
+          Copy-Item "$cfg/logs/*.txt" shots -ErrorAction SilentlyContinue
+          Stop-Process $p -ErrorAction SilentlyContinue
+          exit $code
       - name: Run the technical test
         shell: pwsh
         run: |
           $env:TRIGGLOW_OBS_DIR = "$PWD/obs"
           $env:PATH = "$PWD\obs\bin\64bit;$env:PATH"
           $env:RUST_BACKTRACE = '1'
-          New-Item -ItemType Directory shots | Out-Null
+          New-Item -ItemType Directory -Force shots | Out-Null
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

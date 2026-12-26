@@ -120,6 +120,25 @@ pub struct TextData {
     pub widgets: Vec<Widget>,
 }
 
+/// The name of a donor who gave none.
+pub fn anonymous(locale: Locale) -> &'static str {
+    match locale {
+        Locale::Es | Locale::Gl => "Anónimo",
+        Locale::PtBr => "Anônimo",
+        Locale::Fr => "Anonyme",
+        Locale::De => "Anonym",
+        Locale::It => "Anonimo",
+        Locale::Zh | Locale::Ja => "匿名",
+        Locale::Ru => "Аноним",
+        Locale::Uk => "Анонім",
+        Locale::Ko => "익명",
+        Locale::Hi => "अनाम",
+        Locale::Ca | Locale::CaValencia => "Anònim",
+        Locale::Eu => "Anonimoa",
+        Locale::En => "Anonymous",
+    }
+}
+
 /// `{key}` → value; unknown keys become empty so a typo never leaks braces onto the stream.
 pub fn render_template(template: &str, vars: &[(&str, String)]) -> String {
     let mut out = String::new();

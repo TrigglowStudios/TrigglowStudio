@@ -1,0 +1,14 @@
+pub mod api;
+pub mod games;
+pub mod link;
+pub mod local_server;
+pub mod now_playing;
+pub mod obs;
+pub mod signin;
+mod ws;
+
+/// Milliseconds since the app started: for "how long since", never a date.
+pub(crate) fn now_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64
+}

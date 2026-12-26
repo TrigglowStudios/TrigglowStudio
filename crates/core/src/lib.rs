@@ -1,13 +1,17 @@
 //! What Trigglow Studio does, without any window: rules and parsers, ported from the Electron app with their tests.
 pub mod clip_encode;
+pub mod cs2;
+pub mod desktop_action;
 pub mod game_highlights;
 pub mod highlight;
 pub mod hotkey;
 pub mod ini;
 pub mod locale;
+pub mod lol;
 pub mod money;
 pub mod nav;
 pub mod notify;
+pub mod now_playing;
 pub mod obs_detect;
 pub mod obs_docks;
 pub mod obs_events;
@@ -27,4 +31,11 @@ pub(crate) fn len16(s: &str) -> usize {
 /// `prefix` followed by exactly `len` characters of A-Z a-z 0-9 _ -.
 pub(crate) fn is_token(s: &str, prefix: &str, len: usize) -> bool {
     s.strip_prefix(prefix).is_some_and(|t| t.len() == len && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
+/// `bytes` random bytes from the system, in hexadecimal.
+pub fn random_hex(bytes: usize) -> String {
+    let mut raw = vec![0; bytes];
+    getrandom::fill(&mut raw).expect("the system's random numbers");
+    raw.iter().map(|b| format!("{b:02x}")).collect()
 }
