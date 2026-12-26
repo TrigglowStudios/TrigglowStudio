@@ -87,17 +87,6 @@ pub fn file_filters(filter: &str) -> Vec<(String, Vec<String>)> {
     filter.split(";;").filter_map(one).collect()
 }
 
-/// The outline of an item on the canvas: `size` (negative when flipped) from `at`, turned clockwise around it.
-/// Left, top, width and height.
-pub fn box_of(at: (f64, f64), size: (f64, f64), degrees: f64) -> [f64; 4] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let corners = [(0., 0.), (size.0, 0.), (0., size.1), size].map(|(x, y)| (at.0 + x * cos - y * sin, at.1 + x * sin + y * cos));
-    let least = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::INFINITY, f64::min);
-    let most = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
-    let (x, y) = (least(|c| c.0), least(|c| c.1));
-    [x, y, most(|c| c.0) - x, most(|c| c.1) - y]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,12 +125,5 @@ mod tests {
         let read = file_filters("Image Files (*.bmp *.tga *.png);;All Files (*.*)");
         assert_eq!(read, [("Image Files".to_owned(), ["bmp", "tga", "png"].map(str::to_owned).to_vec()), ("All Files".to_owned(), Vec::new())]);
         assert!(file_filters("").is_empty());
-    }
-
-    #[test]
-    fn turned_and_flipped_boxes() {
-        assert_eq!(box_of((10., 20.), (100., 50.), 0.), [10., 20., 100., 50.]);
-        assert_eq!(box_of((100., 0.), (100., 50.), 90.).map(f64::round), [50., 0., 50., 100.]);
-        assert_eq!(box_of((200., 0.), (-100., 50.), 0.), [100., 0., 100., 50.]);
     }
 }

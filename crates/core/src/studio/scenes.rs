@@ -220,6 +220,9 @@ pub struct Bounds {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    /// Only while it is open; 0 from disk.
+    #[serde(skip)]
+    pub id: u32,
     /// The name of a source, or of another scene.
     pub source: String,
     pub visible: bool,
@@ -245,7 +248,7 @@ pub struct Item {
 
 impl Item {
     pub fn new(source: &str) -> Item {
-        Item { source: source.to_owned(), visible: true, x: 0., y: 0., scale_x: 1., scale_y: 1., bounds: None, rotation: None, crop: None, locked: false, folder: None }
+        Item { id: 0, source: source.to_owned(), visible: true, x: 0., y: 0., scale_x: 1., scale_y: 1., bounds: None, rotation: None, crop: None, locked: false, folder: None }
     }
 }
 
@@ -578,6 +581,7 @@ pub fn read_collection(r: &Value) -> Option<Collection> {
             let at = |k: &str| num(&it[k], 0., -100_000., 100_000.);
             let b = &it["bounds"];
             let mut item = Item {
+                id: 0,
                 source: shows.into(),
                 visible: it["visible"] != false,
                 x: at("x"),

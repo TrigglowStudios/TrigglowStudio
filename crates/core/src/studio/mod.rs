@@ -1,6 +1,8 @@
 //! The broadcast editor: what is saved and what it means, without the engine.
+pub mod editor;
 pub mod import;
 pub mod import_files;
+pub mod mouse;
 pub mod props;
 pub mod scenes;
 pub mod settings;
