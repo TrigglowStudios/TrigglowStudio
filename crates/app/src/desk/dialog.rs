@@ -12,6 +12,7 @@ use gpui::*;
 struct Frame {
     title: SharedString,
     body: AnyView,
+    focus: FocusHandle,
 }
 
 pub const HEAD: f32 = 40.;
@@ -42,7 +43,12 @@ impl Desk {
         cx.open_window(options, move |window, cx| {
             window.activate_window();
             let body = cx.new(|cx| build(window, cx)).into();
-            cx.new(|_| Frame { title, body })
+            let focus = cx.focus_handle();
+            // Something has to have it for the keys to work.
+            if window.focused(cx).is_none() {
+                window.focus(&focus, cx);
+            }
+            cx.new(|_| Frame { title, body, focus })
         })
         .detach_and_log_err(cx);
     }
@@ -97,6 +103,7 @@ impl Render for Frame {
             .font_family(FONT)
             .text_size(px(14.))
             .key_context("Shell")
+            .track_focus(&self.focus)
             .on_action(|_: &NextField, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousField, window, cx| window.focus_prev(cx))
             .on_action(|_: &Escape, window, _| window.remove_window())

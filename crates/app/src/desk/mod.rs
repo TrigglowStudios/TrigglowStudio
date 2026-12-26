@@ -1,6 +1,7 @@
 //! The broadcast editor: the engine, the scenes and what the streamer does to them. It lives on while another screen
 //! shows, so the stream does too.
 mod dialog;
+mod form;
 mod menu;
 mod pane;
 mod view;

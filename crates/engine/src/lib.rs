@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use studio_core::studio::editor::{Editor, has_sound};
 use studio_core::studio::props::Property;
-use studio_core::studio::scenes::{Filter, Item, Settings, Size, Source};
+use studio_core::studio::scenes::{Filter, Item, Settings, Size, Source, own_brand};
 use studio_core::studio::settings::{Broadcast, fps_of};
 
 /// What it needs to know when it starts.
@@ -533,6 +533,11 @@ impl Engine {
     /// Whether it can make that kind of source.
     pub fn has(&self, kind: &str) -> bool {
         self.kind_here(kind).is_some()
+    }
+    /// What it calls a kind of source or filter, in its language.
+    pub fn label(&self, kind: &str) -> String {
+        let name = own_brand(&text(unsafe { obs_source_get_display_name(c(kind).as_ptr()) }));
+        if name.is_empty() { kind.into() } else { name }
     }
     /// The encoders for the stream this computer has, the best first.
     pub fn encoders(&self) -> Vec<&'static str> {

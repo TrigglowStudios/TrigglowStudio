@@ -213,6 +213,7 @@ engine! {
 
     fn obs_get_source_properties(id: S) -> P;
     fn obs_source_properties(s: P) -> P;
+    fn obs_source_get_display_name(id: S) -> S;
     fn obs_get_encoder_properties(id: S) -> P;
     fn obs_encoder_defaults(id: S) -> P;
     fn obs_data_apply(to: P, from: P);

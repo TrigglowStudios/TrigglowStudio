@@ -60,7 +60,7 @@ fn main() {
                         if this
                             .update(cx, |s, cx| {
                                 s.native.borrow_mut().engine.tick();
-                                if n % 30 == 0 {
+                                if n.is_multiple_of(30) {
                                     s.stats = s.native.borrow().engine.stats();
                                     cx.notify()
                                 }

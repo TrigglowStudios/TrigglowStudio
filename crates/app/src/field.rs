@@ -1,11 +1,11 @@
-//! A line of text to write in. It keeps its own text; whoever has it is told when it is done (Enter or leaving it).
+//! A line of text to write in, or several. It keeps its own text; whoever has it is told when it is done (Enter or leaving it).
 use crate::ui::*;
 use gpui::prelude::*;
 use gpui::*;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-actions!(field, [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, SelectHome, SelectEnd, Paste, Cut, Copy, Enter]);
+actions!(field, [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, SelectHome, SelectEnd, Paste, Cut, Copy, Enter, Up, Down]);
 
 pub fn bind(cx: &mut App) {
     let here = Some("Field");
@@ -25,6 +25,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, here),
         KeyBinding::new("ctrl-x", Cut, here),
         KeyBinding::new("enter", Enter, here),
+        KeyBinding::new("up", Up, here),
+        KeyBinding::new("down", Down, here),
     ]);
 }
 
@@ -44,14 +46,20 @@ pub struct Field {
     label: SharedString,
     max: usize,
     secret: bool,
-    digits: bool,
+    /// What may be written, when not anything.
+    only: Option<fn(char) -> bool>,
+    /// How many show; more than one: Enter writes another.
+    lines: usize,
+    pub height: f32,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
-    line: Option<ShapedLine>,
+    /// Each line, and where it starts in what is drawn.
+    rows: Vec<(usize, ShapedLine)>,
     bounds: Option<Bounds<Pixels>>,
-    /// How far the text has moved to the left so that the cursor shows.
-    scroll: Pixels,
+    /// How far the text has moved so that the cursor shows.
+    scroll: Point<Pixels>,
+    row_height: Pixels,
     selecting: bool,
     changed: bool,
     _blur: Subscription,
@@ -76,13 +84,16 @@ impl Field {
             label: SharedString::default(),
             max,
             secret: false,
-            digits: false,
+            only: None,
+            lines: 1,
+            height: 40.,
             selected: text.len()..text.len(),
             reversed: false,
             marked: None,
-            line: None,
+            rows: Vec::new(),
             bounds: None,
-            scroll: px(0.),
+            scroll: Point::default(),
+            row_height: px(20.),
             selecting: false,
             changed: false,
             _blur: blur,
@@ -94,7 +105,15 @@ impl Field {
         self
     }
     pub fn digits(mut self) -> Field {
-        self.digits = true;
+        self.only = Some(|c| c.is_ascii_digit());
+        self
+    }
+    pub fn number(mut self) -> Field {
+        self.only = Some(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ','));
+        self
+    }
+    pub fn lines(mut self, show: usize) -> Field {
+        (self.lines, self.height) = (show, show as f32 * 20. + 18.);
         self
     }
 
@@ -160,10 +179,33 @@ impl Field {
         cx.notify();
     }
     fn at(&self, p: Point<Pixels>) -> usize {
-        match (&self.bounds, &self.line) {
-            (Some(b), Some(line)) if !self.text.is_empty() => self.undrawn(line.closest_index_for_x(p.x - b.left() + self.scroll)),
-            _ => 0,
+        let Some(b) = self.bounds.filter(|_| !self.text.is_empty()) else { return 0 };
+        let row = ((p.y - b.top() + self.scroll.y) / self.row_height).max(0.) as usize;
+        let Some((start, line)) = self.rows.get(row).or(self.rows.last()) else { return 0 };
+        self.undrawn(start + line.closest_index_for_x(p.x - b.left() + self.scroll.x))
+    }
+    /// Its corner, within the text.
+    fn place_of(&self, at: usize) -> Point<Pixels> {
+        place_in(&self.rows, self.to_drawn(at), self.row_height)
+    }
+    /// The one above or below, or None when there isn't.
+    fn beside(&self, down: bool) -> Option<usize> {
+        let (b, here) = (self.bounds?, self.place_of(self.cursor()));
+        let y = here.y + self.row_height * if down { 1.5 } else { -0.5 };
+        (y > px(0.) && y < self.row_height * self.rows.len() as f32).then(|| self.at(b.origin + point(here.x, y) - self.scroll))
+    }
+    fn move_line(&mut self, down: bool, cx: &mut Context<Self>) {
+        match self.beside(down) {
+            Some(at) => self.move_to(at, cx),
+            None if self.lines == 1 => cx.propagate(),
+            None => {}
         }
+    }
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor()].rfind('\n').map_or(0, |i| i + 1)
+    }
+    fn line_end(&self) -> usize {
+        self.text[self.cursor()..].find('\n').map_or(self.text.len(), |i| self.cursor() + i)
     }
 
     fn erase(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -201,7 +243,8 @@ impl Field {
     fn replace(&mut self, range: Option<Range<usize>>, new: &str, cx: &mut Context<Self>) -> Range<usize> {
         let range = range.map(|r| self.range_from_utf16(&r)).or(self.marked.take()).unwrap_or(self.selected.clone());
         let room = self.max.saturating_sub(self.text.chars().count() - self.text[range.clone()].chars().count());
-        let new: String = new.chars().map(|c| if c == '\n' { ' ' } else { c }).filter(|c| !c.is_control() && (!self.digits || c.is_ascii_digit())).take(room).collect();
+        let new = new.chars().map(|c| if c == '\n' && self.lines == 1 { ' ' } else { c });
+        let new: String = new.filter(|c| (*c == '\n' || !c.is_control()) && self.only.is_none_or(|ok| ok(*c))).take(room).collect();
         self.changed |= !new.is_empty() || !range.is_empty();
         self.text.replace_range(range.clone(), &new);
         let end = range.start + new.len();
@@ -248,9 +291,9 @@ impl EntityInputHandler for Field {
         self.marked = Some(put).filter(|r| !r.is_empty());
     }
     fn bounds_for_range(&mut self, range: Range<usize>, b: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let (line, range) = (self.line.as_ref()?, self.range_from_utf16(&range));
-        let x = |at| b.left() + line.x_for_index(self.to_drawn(at)) - self.scroll;
-        Some(Bounds::from_corners(point(x(range.start), b.top()), point(x(range.end), b.bottom())))
+        let range = self.range_from_utf16(&range);
+        let at = |i| b.origin + self.place_of(i) - self.scroll;
+        Some(Bounds::from_corners(at(range.start), at(range.end) + point(px(0.), self.row_height)))
     }
     fn selection_bounds_for_range(&mut self, range: Range<usize>, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Bounds<Pixels>> {
         self.bounds_for_range(range, b, window, cx).into_iter().collect()
@@ -260,12 +303,17 @@ impl EntityInputHandler for Field {
     }
 }
 
+fn place_in(rows: &[(usize, ShapedLine)], at: usize, height: Pixels) -> Point<Pixels> {
+    let row = rows.iter().rposition(|(start, _)| *start <= at).unwrap_or(0);
+    rows.get(row).map_or(Point::default(), |(start, line)| point(line.x_for_index(at - start), height * row as f32))
+}
+
 /// The text itself, with its cursor and what is selected.
 struct Line(Entity<Field>);
 struct Shaped {
-    line: ShapedLine,
+    rows: Vec<(usize, ShapedLine)>,
     marks: Vec<PaintQuad>,
-    scroll: Pixels,
+    scroll: Point<Pixels>,
 }
 impl Element for Line {
     type RequestLayoutState = ();
@@ -279,7 +327,7 @@ impl Element for Line {
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        style.size.height = (window.line_height() * self.0.read(cx).lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Shaped {
@@ -295,27 +343,35 @@ impl Element for Line {
             underline: marked.then(|| UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false }),
             strikethrough: None,
         };
-        let runs = match &f.marked {
-            Some(m) => {
-                let m = f.to_drawn(m.start)..f.to_drawn(m.end);
-                vec![run(m.start, false), run(m.len(), true), run(text.len() - m.end, false)]
-            }
-            None => vec![run(text.len(), false)],
-        };
-        let runs: Vec<_> = runs.into_iter().filter(|r| r.len > 0).collect();
-        let line = window.text_system().shape_line(text, style.font_size.to_pixels(window.rem_size()), &runs, None);
-        let x = |at: usize| if f.text.is_empty() { px(0.) } else { line.x_for_index(f.to_drawn(at)) };
-        let cursor = x(f.cursor());
-        let most = (x(f.text.len()) + px(2.) - b.size.width).max(px(0.));
-        let scroll = f.scroll.min(most).min(cursor).max(cursor + px(2.) - b.size.width).max(px(0.));
-        let bar = |from: Pixels, to: Pixels, color: Rgba| fill(Bounds::from_corners(point(b.left() + from - scroll, b.top()), point(b.left() + to - scroll, b.bottom())), color);
+        let size = style.font_size.to_pixels(window.rem_size());
+        let marked = f.marked.as_ref().map(|m| f.to_drawn(m.start)..f.to_drawn(m.end)).unwrap_or_default();
+        let (mut rows, mut start) = (Vec::new(), 0);
+        for line in text.split('\n') {
+            let cut = |at: usize| at.clamp(start, start + line.len()) - start;
+            let (from, to) = (cut(marked.start), cut(marked.end));
+            let runs: Vec<_> = [run(from, false), run(to - from, true), run(line.len() - to, false)].into_iter().filter(|r| r.len > 0).collect();
+            rows.push((start, window.text_system().shape_line(line.to_owned().into(), size, &runs, None)));
+            start += line.len() + 1;
+        }
+        let height = window.line_height();
+        let place = |at: usize| if f.text.is_empty() { Point::default() } else { place_in(&rows, f.to_drawn(at), height) };
+        let cursor = place(f.cursor());
+        // Along each axis: as it was, unless the cursor would be out of sight or there would be nothing to see.
+        let keep = |was: Pixels, cursor: Pixels, long: Pixels, all: Pixels, seen: Pixels| was.min((all - seen).max(px(0.))).min(cursor).max(cursor + long - seen).max(px(0.));
+        let widest = if f.text.is_empty() { px(0.) } else { rows.iter().map(|r| r.1.width()).fold(px(0.), Pixels::max) };
+        let scroll = point(keep(f.scroll.x, cursor.x, px(2.), widest + px(2.), b.size.width), keep(f.scroll.y, cursor.y, height, height * rows.len() as f32, b.size.height));
+        let bar = |from: Point<Pixels>, wide: Pixels, color: Rgba| fill(Bounds::new(b.origin + from - scroll, gpui::size(wide, height)), color);
         let mut marks = Vec::new();
         if focused && !f.selected.is_empty() {
-            marks.push(bar(x(f.selected.start), x(f.selected.end), rgba(0xa18aff55)));
+            let (from, to) = (f.to_drawn(f.selected.start), f.to_drawn(f.selected.end));
+            for (i, (start, line)) in rows.iter().enumerate().filter(|(_, (start, line))| *start <= to && start + line.len() >= from) {
+                let x = |at: usize| line.x_for_index(at.clamp(*start, start + line.len()) - start);
+                marks.push(bar(point(x(from), height * i as f32), (x(to) - x(from)).max(px(3.)), rgba(0xa18aff55)));
+            }
         } else if focused {
-            marks.push(bar(cursor, cursor + px(1.5), rgb(TEXT)));
+            marks.push(bar(cursor, px(1.5), rgb(TEXT)));
         }
-        Shaped { line, marks, scroll }
+        Shaped { rows, marks, scroll }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), shaped: &mut Shaped, window: &mut Window, cx: &mut App) {
         let focus = self.0.read(cx).focus.clone();
@@ -324,10 +380,15 @@ impl Element for Line {
             for mark in shaped.marks.drain(..) {
                 window.paint_quad(mark);
             }
-            let _ = shaped.line.paint(point(b.left() - shaped.scroll, b.top()), window.line_height(), TextAlign::Left, None, window, cx);
+            let height = window.line_height();
+            for (i, (_, line)) in shaped.rows.iter().enumerate() {
+                let _ = line.paint(b.origin - shaped.scroll + point(px(0.), height * i as f32), height, TextAlign::Left, None, window, cx);
+            }
         });
+        let height = window.line_height();
         self.0.update(cx, |f, _| {
-            f.line = Some(shaped.line.clone());
+            f.rows = std::mem::take(&mut shaped.rows);
+            f.row_height = height;
             f.bounds = Some(b);
             f.scroll = shaped.scroll;
         });
@@ -350,10 +411,12 @@ impl Render for Field {
             .on_action(cx.listener(|f, _: &Right, _, cx| f.move_to(if f.selected.is_empty() { f.after(f.cursor()) } else { f.selected.end }, cx)))
             .on_action(cx.listener(|f, _: &SelectLeft, _, cx| f.select_to(f.before(f.cursor()), cx)))
             .on_action(cx.listener(|f, _: &SelectRight, _, cx| f.select_to(f.after(f.cursor()), cx)))
-            .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to(0, cx)))
-            .on_action(cx.listener(|f, _: &End, _, cx| f.move_to(f.text.len(), cx)))
-            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.select_to(0, cx)))
-            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.select_to(f.text.len(), cx)))
+            .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to(f.line_start(), cx)))
+            .on_action(cx.listener(|f, _: &End, _, cx| f.move_to(f.line_end(), cx)))
+            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.select_to(f.line_start(), cx)))
+            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.select_to(f.line_end(), cx)))
+            .on_action(cx.listener(|f, _: &Up, _, cx| f.move_line(false, cx)))
+            .on_action(cx.listener(|f, _: &Down, _, cx| f.move_line(true, cx)))
             .on_action(cx.listener(|f, _: &SelectAll, _, cx| f.select_all(cx)))
             .on_action(cx.listener(|f, _: &Copy, _, cx| f.copy(cx)))
             .on_action(cx.listener(|f, _: &Cut, window, cx| {
@@ -365,7 +428,10 @@ impl Render for Field {
                     f.replace_text_in_range(None, &text, window, cx);
                 }
             }))
-            .on_action(cx.listener(|f, _: &Enter, _, cx| {
+            .on_action(cx.listener(|f, _: &Enter, window, cx| {
+                if f.lines > 1 {
+                    return f.replace_text_in_range(None, "\n", window, cx);
+                }
                 f.done(cx);
                 cx.emit(FieldEvent::Entered);
             }))
@@ -378,10 +444,7 @@ impl Render for Field {
                     match e.click_count {
                         1 if e.modifiers.shift => f.select_to(at, cx),
                         1 => f.move_to(at, cx),
-                        _ => {
-                            f.move_to(0, cx);
-                            f.select_to(f.text.len(), cx);
-                        }
+                        _ => f.select_all(cx),
                     }
                 }),
             )
@@ -393,7 +456,7 @@ impl Render for Field {
                 }
             }))
             .w_full()
-            .h(px(40.))
+            .h(px(self.height))
             .flex()
             .items_center()
             .px(px(12.))
