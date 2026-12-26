@@ -5,7 +5,8 @@
 //!
 //! Once a second the scores above normal are weighted and added; crossing the sensitivity's threshold fires.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Sensitivity {
     Low,
     Medium,

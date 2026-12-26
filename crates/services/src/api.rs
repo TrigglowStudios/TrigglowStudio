@@ -23,6 +23,10 @@ impl Api {
         Api { http: http.build().expect("TLS"), origin: origin.trim_end_matches('/').to_owned(), token }
     }
 
+    pub fn signed_in(&self) -> bool {
+        self.token.borrow().is_some()
+    }
+
     /// A request to `/path` of the API, signed in.
     pub fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let req = self.http.request(method, format!("{}{path}", self.origin));

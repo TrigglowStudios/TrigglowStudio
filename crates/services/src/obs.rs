@@ -1,6 +1,7 @@
 //! The streamer's OBS over obs-websocket v5
 //! (https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md): one connection kept alive,
 //! what happens in OBS, and everything Trigglow does there.
+use crate::clips::Failure;
 use crate::ws::{self, Incoming};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
@@ -54,6 +55,21 @@ type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Answer>>>>;
 const EVENTS_ALL: u32 = 0x7ff;
 const EVENTS_METERS: u32 = 1 << 16;
 
+/// Where OBS listens.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub password: Option<String>,
+}
+
+impl Target {
+    /// The OBS on this PC, by its own settings.
+    pub fn local(cfg: WebsocketConfig) -> Target {
+        Target { host: "127.0.0.1".into(), port: cfg.port.unwrap_or(4455), password: cfg.password }
+    }
+}
+
 /// One identified connection.
 struct Client {
     out: UnboundedSender<String>,
@@ -67,8 +83,8 @@ fn auth_answer(password: &str, salt: &str, challenge: &str) -> String {
 }
 
 impl Client {
-    async fn connect(port: u16, password: Option<&str>) -> Result<(Client, UnboundedReceiver<(String, Value)>), String> {
-        let (out, mut inbox) = ws::open(&format!("ws://127.0.0.1:{port}")).await?;
+    async fn connect(to: &Target) -> Result<(Client, UnboundedReceiver<(String, Value)>), String> {
+        let (out, mut inbox) = ws::open(&format!("ws://{}:{}", to.host, to.port)).await?;
         let mut hello = async || match timeout(Duration::from_secs(10), inbox.recv()).await {
             Ok(Some(Incoming::Text(t))) => serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()),
             Ok(Some(Incoming::Closed(4009, _))) => Err("authentication failed".to_owned()),
@@ -79,7 +95,7 @@ impl Client {
         let first = hello().await?;
         let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": EVENTS_ALL });
         if let (Some(salt), Some(challenge)) = (first["d"]["authentication"]["salt"].as_str(), first["d"]["authentication"]["challenge"].as_str()) {
-            identify["authentication"] = auth_answer(password.unwrap_or(""), salt, challenge).into();
+            identify["authentication"] = auth_answer(to.password.as_deref().unwrap_or(""), salt, challenge).into();
         }
         out.send(json!({ "op": 1, "d": identify }).to_string()).map_err(|e| e.to_string())?;
         if hello().await?["op"] != 2 {
@@ -199,8 +215,8 @@ struct Inner {
 pub struct ObsLink(Arc<Inner>);
 
 impl ObsLink {
-    /// Connects and keeps connecting. `config` is read before every attempt, so a change in OBS's own settings is noticed.
-    pub fn start(config: impl Fn() -> WebsocketConfig + Send + Sync + 'static) -> (ObsLink, UnboundedReceiver<Notice>) {
+    /// Connects and keeps connecting. `target` is asked before every attempt, so a change in OBS's own settings is noticed.
+    pub fn start(target: impl Fn() -> Target + Send + Sync + 'static) -> (ObsLink, UnboundedReceiver<Notice>) {
         let link = ObsLink(Arc::new(Inner {
             client: Mutex::default(),
             status: watch::Sender::new(Status::default()),
@@ -210,7 +226,7 @@ impl ObsLink {
             auto_replay: AtomicBool::new(false),
         }));
         let (notices, inbox) = unbounded_channel();
-        tokio::spawn(link.clone().run(config, notices));
+        tokio::spawn(link.clone().run(target, notices));
         (link, inbox)
     }
 
@@ -234,13 +250,12 @@ impl ObsLink {
         self.0.auto_replay.store(on, Relaxed);
     }
 
-    async fn run(self, config: impl Fn() -> WebsocketConfig, notices: UnboundedSender<Notice>) {
+    async fn run(self, target: impl Fn() -> Target, notices: UnboundedSender<Notice>) {
         let mut failures = 0;
         while !notices.is_closed() {
             let status = Status { link: LinkState::Connecting, error: self.0.status.borrow().error.clone(), ..Status::default() };
             self.0.status.send_replace(status);
-            let cfg = config();
-            let ended = match Client::connect(cfg.port.unwrap_or(4455), cfg.password.as_deref()).await {
+            let ended = match Client::connect(&target()).await {
                 Ok((client, events)) => {
                     failures = 0;
                     *self.0.client.lock().unwrap() = Some(Arc::new(client));
@@ -586,6 +601,19 @@ impl ObsLink {
         }
     }
 
+    /// The replay for a clip; when the buffer is off it gets started for the next time.
+    pub async fn replay_for_clip(&self) -> Result<PathBuf, Failure> {
+        let (link, replay) = {
+            let s = self.0.status.borrow();
+            (s.link, s.replay_active)
+        };
+        match (link, replay) {
+            (LinkState::Connected, Some(true)) => self.save_replay().await.map_err(|_| Failure::SaveFailed),
+            (LinkState::Connected, _) => Err(if self.start_replay_buffer().await.is_ok() { Failure::ReplayStarted } else { Failure::ReplayUnavailable }),
+            _ => Err(Failure::ObsNotConnected),
+        }
+    }
+
     async fn profile(&self, category: &str, name: &str) -> Result<String, ObsError> {
         let r = self.call("GetProfileParameter", json!({ "parameterCategory": category, "parameterName": name })).await?;
         Ok(r["parameterValue"].as_str().or(r["defaultParameterValue"].as_str()).unwrap_or("").to_owned())
@@ -656,8 +684,8 @@ mod tests {
     async fn drives_a_real_obs() {
         let target = std::env::var("TRIGGLOW_TEST_OBS").unwrap();
         let (port, password) = target.split_once(':').map_or((target.as_str(), None), |(p, w)| (p, Some(w.to_owned())));
-        let port = port.parse().ok();
-        let (obs, mut notices) = ObsLink::start(move || WebsocketConfig { enabled: Some(true), port, password: password.clone() });
+        let target = Target { host: "127.0.0.1".into(), port: port.parse().unwrap(), password };
+        let (obs, mut notices) = ObsLink::start(move || target.clone());
         obs.want_meters(true);
         let mut status = obs.status();
         let ready = timeout(Duration::from_secs(10), status.wait_for(|s| s.replay_seconds.is_some())).await.expect("connect").unwrap().clone();

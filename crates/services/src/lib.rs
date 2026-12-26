@@ -1,5 +1,7 @@
 pub mod api;
+pub mod clips;
 pub mod games;
+pub mod highlights;
 pub mod link;
 pub mod local_server;
 pub mod now_playing;

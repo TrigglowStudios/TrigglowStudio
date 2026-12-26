@@ -1,5 +1,6 @@
 //! What Trigglow Studio does, without any window: rules and parsers, ported from the Electron app with their tests.
 pub mod clip_encode;
+pub mod config;
 pub mod cs2;
 pub mod desktop_action;
 pub mod game_highlights;
