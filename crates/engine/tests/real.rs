@@ -29,11 +29,6 @@ fn shows_records_and_streams() {
     let shots = PathBuf::from(std::env::var("TRIGGLOW_TEST_SHOTS").unwrap_or_else(|_| std::env::temp_dir().join("trigglow-engine").to_string_lossy().into_owned()));
     std::fs::create_dir_all(&shots).unwrap();
     let dir = PathBuf::from(std::env::var("TRIGGLOW_OBS_DIR").unwrap_or_default());
-    if cfg!(windows) {
-        // OBS looks for it next to the program.
-        let beside = std::env::current_exe().unwrap().with_file_name("obs-ffmpeg-mux.exe");
-        std::fs::copy(dir.join("bin/64bit/obs-ffmpeg-mux.exe"), beside).unwrap();
-    }
     let canvas = Size::new(1280., 720.);
     let mut settings = Broadcast::new(&shots.join("rec").to_string_lossy());
     settings.update(&json!({ "output": "1280x720", "fps": 30, "bitrate": 2500, "encoder": "obs_x264" }));
