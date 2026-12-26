@@ -1,7 +1,11 @@
 //! What Trigglow Studio does, without any window: rules and parsers, ported from the Electron app with their tests.
+pub mod clip_encode;
+pub mod game_highlights;
+pub mod highlight;
 pub mod hotkey;
 pub mod ini;
 pub mod locale;
+pub mod money;
 pub mod nav;
 pub mod notify;
 pub mod obs_detect;
@@ -11,6 +15,8 @@ pub mod obs_fix;
 pub mod obs_stream;
 pub mod overlay_layout;
 pub mod pack_open;
+pub mod private_voice;
+pub mod text_sources;
 pub mod trust;
 
 /// Length as the server and the web count it (UTF-16 units).
