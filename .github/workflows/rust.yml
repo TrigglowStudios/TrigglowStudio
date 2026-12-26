@@ -116,8 +116,14 @@ jobs:
           $env:TRIGGLOW_OBS_DIR = "$PWD/obs"
           $env:TRIGGLOW_TEST_SHOTS = "$PWD/shots/engine"
           $env:PATH = "$PWD\obs\bin\64bit;$env:PATH"
-          New-Item -ItemType Directory -Force target/debug/deps | Out-Null
-          Copy-Item obs/bin/64bit/obs-ffmpeg-mux.exe target/debug/deps/
+          $artifacts = cargo test -p studio-engine --locked --no-run --message-format=json | ForEach-Object {
+            try { $message = $_ | ConvertFrom-Json } catch { return }
+            if ($message.reason -eq 'compiler-artifact' -and $message.target.name -eq 'real') { $message.executable }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = $artifacts | Where-Object { $_ } | Select-Object -Last 1
+          if (-not $test) { throw 'Cargo did not report the studio-engine real test executable' }
+          Copy-Item obs/bin/64bit/obs-ffmpeg-mux.exe (Split-Path $test)
           cargo test -p studio-engine --locked -- --ignored --nocapture
       - name: Run the technical test
         shell: pwsh
