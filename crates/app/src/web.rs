@@ -162,6 +162,7 @@ impl Panel {
     pub fn show(&mut self, on: bool) {
         if std::mem::replace(&mut self.shown, on) != on {
             let _ = self.view.set_visible(on);
+            self.at = Rect::default(); // GTK forgets the size of what it hides
         }
     }
 }

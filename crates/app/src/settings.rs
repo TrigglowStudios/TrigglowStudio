@@ -14,6 +14,7 @@ use studio_core::game_highlights::default_highlights_dir;
 use studio_core::highlight::Sensitivity;
 use studio_core::obs_detect::LinkState;
 use studio_services::app::{CLIP_MIN_SECONDS, LengthStatus, State};
+use studio_services::autostart::{autostarts, set_autostart};
 use studio_services::clips::Phase;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -35,6 +36,8 @@ pub struct Settings {
     replay: Fix,
     clip_asked: bool,
     notified: bool,
+    /// Opens with the system.
+    autostart: bool,
     /// The shortcut being pressed anew: an action, or the clip.
     pub capturing: Option<&'static str>,
     keys: FocusHandle,
@@ -68,6 +71,7 @@ impl Settings {
             replay: Fix::default(),
             clip_asked: false,
             notified: false,
+            autostart: autostarts(),
             capturing: None,
             keys: cx.focus_handle(),
             dragged: None,
@@ -579,6 +583,7 @@ impl Shell {
 
     fn settings_general(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.state.prefs;
+        let developing = cfg!(debug_assertions); // this program is about to be built again
         let languages = div().w(px(220.)).child(self.languages(cx));
         div()
             .child(
@@ -588,7 +593,20 @@ impl Shell {
                     .child(rule())
                     .child(self.switch("tray", self.t("settings.closeToTray"), Some(self.t("settings.closeToTrayHint")), p.close_to_tray, true, cx, |s, on, _| {
                         s.studio.set_prefs(|p| p.close_to_tray = on)
-                    })),
+                    }))
+                    .child(rule())
+                    .child(self.switch(
+                        "login",
+                        self.t("settings.openAtLogin"),
+                        developing.then(|| self.t("settings.openAtLoginHint")),
+                        self.settings.autostart,
+                        !developing,
+                        cx,
+                        |s, on, _| {
+                            set_autostart(on);
+                            s.settings.autostart = autostarts();
+                        },
+                    )),
             )
             .child(card().child(heading(self.t("settings.games"))).child(self.switch(
                 "lol",

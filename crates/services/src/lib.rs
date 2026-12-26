@@ -1,8 +1,10 @@
 pub mod api;
 pub mod app;
+pub mod autostart;
 pub mod clips;
 pub mod games;
 pub mod highlights;
+pub mod instance;
 pub mod link;
 pub mod local_server;
 pub mod now_playing;

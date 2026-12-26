@@ -70,7 +70,21 @@ jobs:
           Start-Sleep 12
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
           $bmp.Save("$PWD/shots/app.png")
-          if ($app.HasExited) { Write-Host "the app closed: $($app.ExitCode)"; $code = 1 } else { $app | Format-Table Name, WorkingSet64, CPU; Stop-Process $app }
+          if ($app.HasExited) { Write-Host "the app closed: $($app.ExitCode)"; $code = 1 } else {
+            $app | Format-Table Name, WorkingSet64, CPU
+            # Closed, it stays in the tray; opened again, the same one comes back.
+            $app.CloseMainWindow() | Out-Null; Start-Sleep 2; $app.Refresh()
+            Write-Host "closed: running $(-not $app.HasExited), window $($app.MainWindowHandle)"
+            if ($app.HasExited -or $app.MainWindowHandle -ne 0) { $code = 1 }
+            $again = Start-Process target/debug/trigglow-studio.exe -PassThru; $null = $again.Handle
+            if (-not $again.WaitForExit(15000)) { Write-Host 'a second one stayed open'; Stop-Process $again; $code = 1 }
+            Start-Sleep 2; $app.Refresh()
+            Write-Host "opened again: window $($app.MainWindowHandle)"
+            if ($app.MainWindowHandle -eq 0) { $code = 1 }
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$PWD/shots/app-again.png")
+            Stop-Process $app
+          }
           Get-Content shots/app.log -Tail 40
           Stop-Process $p -ErrorAction SilentlyContinue
           exit $code

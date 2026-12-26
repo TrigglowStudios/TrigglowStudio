@@ -3,20 +3,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod field;
 mod hotkeys;
+mod native;
 mod obs_card;
 mod onboarding;
 mod settings;
 mod shell;
 mod signin;
 mod titlebar;
+mod tray;
 mod ui;
 mod web;
 mod widgets;
 
 use gpui::*;
 use std::path::PathBuf;
+use studio_core::pack_open::pack_files;
 use studio_core::trust::Trust;
 use studio_services::app::{Options, Studio};
+use studio_services::autostart::{autostarts, set_autostart};
+use studio_services::instance::only_one;
 
 /// The production site, or the develop one with `--dev`; development builds can also name any other.
 struct Site {
@@ -63,6 +68,12 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     let _inside = runtime.enter(); // so the window can start work there
     let data_dir = config_dir().join(site.folder);
+    let packs = pack_files(std::env::args().skip(1), |p| p.exists());
+    let named: Vec<String> = packs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let Some(launches) = runtime.block_on(only_one(&data_dir, &named)) else { return };
+    if cfg!(target_os = "linux") && autostarts() {
+        set_autostart(true); // an update gives the AppImage another name
+    }
     let ffmpeg = bundled(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
     let options = Options {
         data_dir: data_dir.clone(),
@@ -74,6 +85,7 @@ fn main() {
         os_locale: sys_locale::get_locale(),
     };
     let (studio, events) = runtime.block_on(Studio::start(options));
+    studio.open_packs(packs);
     let place = web::Place { web: site.web, api: site.api, trust: site.trust, data_dir: data_dir.join("web") };
 
     gpui_platform::application().with_assets(ui::Assets).run(move |cx: &mut App| {
@@ -81,7 +93,6 @@ fn main() {
         cx.text_system().add_fonts(ui::fonts()).expect("fonts");
         field::bind(cx);
         shell::bind(cx);
-        shell::open(studio, events, place, cx);
-        cx.activate(true);
+        shell::open(studio, events, launches, place, cx);
     });
 }

@@ -1,9 +1,11 @@
 //! The window: the title bar and, under it, the screen that is due.
 use crate::hotkeys::{CLIP, Hotkeys};
+use crate::native;
 use crate::obs_card::ObsCard;
 use crate::onboarding::Onboarding;
 use crate::settings::Settings;
 use crate::titlebar;
+use crate::tray::{Look, Pick, Tray};
 use crate::ui::*;
 use crate::web::{Ask, Panel, Place};
 use futures_util::StreamExt;
@@ -14,6 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use studio_core::config;
 use studio_core::nav::{Nav, classify};
+use studio_core::obs_detect::LinkState;
 use studio_core::texts::{tr, tr_with};
 use studio_services::app::{Event, Note, State, Studio, View};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -37,6 +40,10 @@ pub struct Shell {
     place: Place,
     session: Option<String>,
     panel: Rc<RefCell<Option<Panel>>>,
+    window: AnyWindowHandle,
+    /// Closed to the tray.
+    hidden: bool,
+    tray: Tray,
     /// The page to open once the panel is there.
     next_page: Option<String>,
     /// Where each notification leads, by its tag.
@@ -48,7 +55,7 @@ pub struct Shell {
 /// Ticket (3 min) and the platform's own sign-in (10 min), with slack: after that the link can no longer finish.
 const LINK_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-pub fn open(studio: Studio, events: UnboundedReceiver<Event>, place: Place, cx: &mut App) {
+pub fn open(studio: Studio, events: UnboundedReceiver<Event>, launches: UnboundedReceiver<Vec<String>>, place: Place, cx: &mut App) {
     let saved = studio.window();
     let on_screen = |w: &config::Window| {
         cx.displays().iter().any(|d| {
@@ -63,26 +70,33 @@ pub fn open(studio: Studio, events: UnboundedReceiver<Event>, place: Place, cx: 
         None => Bounds::centered(None, sized, cx),
     };
     let maximized = saved.is_some_and(|w| w.maximized);
+    let hidden = std::env::args().any(|a| a == "--hidden");
     let options = WindowOptions {
         window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some("Trigglow Studio".into()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(900.), px(600.))),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some("com.trigglow.desktop".into()),
-        show: !std::env::args().any(|a| a == "--hidden"),
+        show: !hidden,
+        focus: !hidden,
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        let shell = cx.new(|cx| Shell::new(studio, events, place, window, cx));
+        let shell = cx.new(|cx| Shell::new(studio, events, launches, place, window, cx));
         let closing = shell.downgrade();
         window.on_window_should_close(cx, move |window, cx| closing.update(cx, |s, cx| s.close(window, cx)).is_err());
+        if hidden {
+            shell.update(cx, |s, _| s.hide(window));
+        } else {
+            window.activate_window();
+        }
         shell
     })
     .detach_and_log_err(cx);
 }
 
 impl Shell {
-    fn new(studio: Studio, mut events: UnboundedReceiver<Event>, place: Place, window: &mut Window, cx: &mut Context<Self>) -> Shell {
+    fn new(studio: Studio, mut events: UnboundedReceiver<Event>, mut launches: UnboundedReceiver<Vec<String>>, place: Place, window: &mut Window, cx: &mut Context<Self>) -> Shell {
         let mut changed = studio.changed();
         cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
             while changed.changed().await.is_ok() {
@@ -127,6 +141,38 @@ impl Shell {
             }
         })
         .detach();
+        let (tray, mut picks) = Tray::new();
+        cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+            while let Some(pick) = picks.recv().await {
+                if this.update(cx, |s, cx| s.on_tray(pick, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+            while let Some(packs) = launches.recv().await {
+                let opened = this.update(cx, |s, cx| {
+                    s.show(cx);
+                    s.studio.open_packs(packs.into_iter().map(Into::into).collect());
+                });
+                if opened.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let this = cx.weak_entity();
+        cx.on_system_notification_response(move |clicked, cx| {
+            let _ = this.update(cx, |s, cx| {
+                let path = s.notes.iter().find(|(tag, _)| *tag == clicked.tag).map(|(_, path)| path.clone());
+                s.show(cx);
+                if let Some(path) = path {
+                    s.open_page(&path);
+                    cx.notify();
+                }
+            });
+        });
         let state = studio.state();
         let (obs, settings) = (ObsCard::new(&state, window, cx), Settings::new(&state, window, cx));
         Shell {
@@ -141,6 +187,9 @@ impl Shell {
             place,
             session: None,
             panel: Rc::default(),
+            window: window.window_handle(),
+            hidden: false,
+            tray,
             next_page: None,
             notes: Vec::new(),
             linking: None,
@@ -160,6 +209,7 @@ impl Shell {
             self.onboarding_follow(cx);
         }
         self.bind_hotkeys();
+        self.tray.show(self.tray_look());
         cx.notify();
     }
 
@@ -167,6 +217,10 @@ impl Shell {
         match event {
             Event::Open(url) => cx.open_url(&url),
             Event::Notify(note) => self.notify(note, cx),
+            Event::Page(path) => {
+                self.show(cx);
+                self.open_page(&path);
+            }
             Event::Session(token) => {
                 if token.is_none()
                     && let Some(mut panel) = self.panel.take()
@@ -310,6 +364,74 @@ impl Shell {
     // ---- The window
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With nowhere to come back from, closing is quitting.
+        if self.state.prefs.close_to_tray && self.tray.is_there() {
+            self.hide(window);
+        } else {
+            self.quit(window, cx);
+        }
+    }
+
+    fn hide(&mut self, window: &mut Window) {
+        self.save_window(window);
+        self.hidden = true;
+        if let Some(panel) = self.panel.borrow_mut().as_mut() {
+            panel.show(false);
+        }
+        native::hide(window);
+    }
+
+    /// Back from the tray, or in front of the other windows.
+    pub fn show(&mut self, cx: &mut Context<Self>) {
+        self.hidden = false;
+        self.with_window(cx, |_, window, _| native::show(window));
+        cx.notify();
+    }
+
+    /// For what starts outside the window: it can only be reached once this is done with.
+    fn with_window(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static) {
+        let (window, this) = (self.window, cx.weak_entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| this.update(cx, |s, cx| f(s, window, cx)));
+        });
+    }
+
+    fn tray_look(&self) -> Look {
+        let t = |key: &str| self.t(key).to_string();
+        let item = |pick, key: &str| Some((pick, t(key)));
+        let mut menu = vec![item(Pick::Open, "tray.open")];
+        if self.state.view == View::Panel {
+            menu.extend([item(Pick::Clip, "tray.clip"), item(Pick::Stream, "tray.stream"), item(Pick::Settings, "tray.settings"), item(Pick::SignOut, "tray.signout")]);
+        }
+        menu.extend([None, item(Pick::Quit, "tray.quit")]);
+        let obs = if self.state.obs.link == LinkState::Connected { "tray.obs.connected" } else { "tray.obs.off" };
+        Look { tip: format!("Trigglow Studio — {}", t(obs)), menu }
+    }
+
+    fn on_tray(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Clip => return self.clip_now(),
+            Pick::Quit => return self.with_window(cx, Shell::quit),
+            Pick::SignOut => {
+                let studio = self.studio.clone();
+                tokio::spawn(async move { studio.sign_out().await });
+                return;
+            }
+            Pick::Open => {}
+            Pick::Stream => self.open_page("/app#stream-info"),
+            Pick::Settings => self.settings.open = self.state.view == View::Panel,
+        }
+        self.show(cx);
+    }
+
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_window(window);
+        self.panel.take();
+        self.tray.remove();
+        cx.quit();
+    }
+
+    fn save_window(&self, window: &Window) {
         let (WindowBounds::Windowed(b) | WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b)) = window.window_bounds();
         self.studio.save_window(config::Window {
             x: b.origin.x.into(),
@@ -318,8 +440,6 @@ impl Shell {
             height: b.size.height.into(),
             maximized: window.is_maximized(),
         });
-        self.panel.take();
-        cx.quit();
     }
 }
 
@@ -330,7 +450,7 @@ impl Render for Shell {
             self.ensure_panel(window, cx);
         }
         if let Some(panel) = self.panel.borrow_mut().as_mut() {
-            panel.show(in_panel && !self.settings.open);
+            panel.show(in_panel && !self.settings.open && !self.hidden);
         }
         let screen = match self.state.view {
             View::Loading => div().into_any_element(),

@@ -13,6 +13,7 @@ use crate::{now_ms, secret};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -26,6 +27,7 @@ use studio_core::notify::{Burst, Notification};
 use studio_core::obs_detect::{LinkState, ObsDetect, ObsHint, detect_obs, is_obs_running, obs_config_dir, obs_hint};
 use studio_core::obs_fix::{self, close_obs, edit_active_profile, enable_server, find_obs, launch_obs, write_atomic};
 use studio_core::overlay_layout::overlay_placement;
+use studio_core::pack_open::{PACK_MAX_BYTES, PackOutcome, pack_outcome};
 use studio_core::text_sources::{BindingId, TextBinding, TextSources, TextStatus};
 use studio_core::texts::{tr, tr_with};
 use studio_core::trust::Trust;
@@ -55,6 +57,8 @@ pub enum Event {
     Notify(Note),
     /// The session came or went: the panel's own has to follow.
     Session(Option<String>),
+    /// A page of the panel, in front.
+    Page(String),
 }
 
 /// A system notification.
@@ -193,6 +197,9 @@ struct Mutable {
     burst: Burst,
     burst_waiting: bool,
     control_failed: u64,
+    /// Overlay packs opened with a double click, waiting for the panel.
+    packs: VecDeque<PathBuf>,
+    sending_packs: bool,
     caps: Option<bool>,
 }
 
@@ -263,6 +270,8 @@ impl Studio {
             burst: Burst::default(),
             burst_waiting: false,
             control_failed: 0,
+            packs: VecDeque::new(),
+            sending_packs: false,
             caps: None,
             config,
         }));
@@ -507,6 +516,66 @@ impl Studio {
     fn show(&self, view: View) {
         self.m().view = view;
         self.tick();
+        if view == View::Panel {
+            self.spawn(|s| async move { s.send_packs().await });
+        }
+    }
+
+    // ---- Overlay packs
+
+    /// Double-clicked packs: uploaded with this session and opened in the import wizard, once the panel is there.
+    pub fn open_packs(&self, files: Vec<PathBuf>) {
+        self.m().packs.extend(files);
+        self.spawn(|s| async move { s.send_packs().await });
+    }
+
+    async fn send_packs(&self) {
+        {
+            let mut m = self.m();
+            if m.view != View::Panel || std::mem::replace(&mut m.sending_packs, true) {
+                return;
+            }
+        }
+        loop {
+            let Some(file) = self.m().packs.front().cloned() else { break };
+            let outcome = self.send_pack(&file).await;
+            if outcome == PackOutcome::SignedOut {
+                break; // kept for after signing in
+            }
+            self.m().packs.pop_front();
+            match outcome {
+                PackOutcome::Wizard(id) => {
+                    let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+                    self.event(Event::Page(format!("/app/collections?pack={id}")));
+                }
+                PackOutcome::Redeem => self.event(Event::Page("/app/redeem".into())),
+                PackOutcome::Error(code) => {
+                    let known = ["not_a_pack", "too_large", "too_many_files", "too_many_alerts", "newer_format", "packs_disabled", "rate_limited"];
+                    let code = if known.contains(&code.as_str()) { &code } else { "generic" };
+                    self.note("pack.title", &format!("pack.err.{code}"), "/app/collections");
+                }
+                PackOutcome::SignedOut => {}
+            }
+        }
+        self.m().sending_packs = false;
+    }
+
+    async fn send_pack(&self, file: &Path) -> PackOutcome {
+        #[derive(Default, Deserialize)]
+        struct Answer {
+            id: Option<String>,
+            error: Option<String>,
+        }
+        let failed = |why: &str| PackOutcome::Error(why.into());
+        if tokio::fs::metadata(file).await.is_ok_and(|f| f.len() > PACK_MAX_BYTES) {
+            return failed("too_large");
+        }
+        let Ok(pack) = tokio::fs::read(file).await else { return failed("generic") };
+        let request = self.0.api.request(Method::POST, "/api/overlay-packs/staged").header("content-type", "application/octet-stream");
+        let Ok(res) = request.timeout(Duration::from_secs(600)).body(pack).send().await else { return failed("generic") };
+        let status = res.status().as_u16();
+        let answer: Answer = res.json().await.unwrap_or_default();
+        pack_outcome(status, answer.id.as_deref(), answer.error.as_deref())
     }
 
     async fn who_am_i(&self) -> Who {
@@ -1265,7 +1334,8 @@ mod tests {
             .route("/auth/plugin/start", routing::post(async move || Json(json!({ "deviceCode": "d", "verificationUrl": page }))))
             .route("/auth/plugin/poll", routing::get(async || Json(json!({ "status": "approved", "token": "tok" }))))
             .route("/auth/me", routing::get(me))
-            .route("/api/profile", routing::get(me));
+            .route("/api/profile", routing::get(me))
+            .route("/api/overlay-packs/staged", routing::post(async |pack: String| (StatusCode::CREATED, Json(json!({ "id": pack })))));
         tokio::spawn(async move { axum::serve(listener, app).await });
 
         let dir = std::env::temp_dir().join(format!("trigglow-app-{}", std::process::id()));
@@ -1289,8 +1359,16 @@ mod tests {
         assert_eq!(studio.overlays().len(), OVERLAYS.len());
         assert_eq!(events.recv().await, Some(Event::Open(format!("{origin}/link?code=AB"))));
         assert_eq!(events.recv().await, Some(Event::Session(Some("tok".into()))));
+        // A pack opened meanwhile waits for the panel.
+        let pack = dir.join("a.overlaytrigglow");
+        std::fs::write(&pack, "p 1").unwrap();
+        studio.open_packs(vec![pack.clone()]);
         studio.finish_onboarding().await;
         assert_eq!(studio.state().view, View::Panel);
+        assert_eq!(events.recv().await, Some(Event::Page("/app/collections?pack=p+1".into())));
+        studio.open_packs(vec![dir.join("gone.overlaytrigglow"), pack]);
+        assert!(matches!(events.recv().await, Some(Event::Notify(n)) if n.path == "/app/collections"));
+        assert!(matches!(events.recv().await, Some(Event::Page(_))));
 
         // The next time it opens: straight in; without a connection, it says so and tries again.
         let (again, _events) = Studio::start(options(&origin)).await;
