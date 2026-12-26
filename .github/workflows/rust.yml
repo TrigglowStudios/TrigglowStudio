@@ -116,8 +116,6 @@ jobs:
           $env:TRIGGLOW_OBS_DIR = "$PWD/obs"
           $env:TRIGGLOW_TEST_SHOTS = "$PWD/shots/engine"
           $env:PATH = "$PWD\obs\bin\64bit;$env:PATH"
-          New-Item -ItemType Directory -Force target/debug/deps | Out-Null
-          Copy-Item obs/bin/64bit/obs-ffmpeg-mux.exe target/debug/deps/
           cargo test -p studio-engine --locked -- --ignored --nocapture
       - name: Run the technical test
         shell: pwsh

@@ -74,7 +74,7 @@ impl Shell {
                     .gap(px(2.))
                     .ml(px(8.))
                     .child(small("back", "back", panel).on_click(cx.listener(|s, _, _, cx| {
-                        if !std::mem::take(&mut s.settings.open) {
+                        if !std::mem::take(&mut s.settings.open) && !std::mem::take(&mut s.editing) {
                             s.web(|w| w.back());
                         }
                         cx.notify();

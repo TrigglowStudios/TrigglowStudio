@@ -1,0 +1,474 @@
+//! The broadcast editor: the engine, the scenes and what the streamer does to them. It lives on while another screen
+//! shows, so the stream does too.
+mod dialog;
+mod menu;
+mod pane;
+mod view;
+mod windows;
+
+use gpui::*;
+use menu::Menus;
+use pane::{Pane, Place};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use studio_core::locale::Locale;
+use studio_core::studio::editor::{Editor, Transform};
+use studio_core::studio::mouse::{Cursor, Keys, Mouse, Region};
+use studio_core::studio::scenes::{DefaultNames, HERE, Size, canvas_for, default_collection};
+use studio_core::studio::settings::{Broadcast, size_of};
+use studio_core::texts::{tr, tr_with};
+
+use studio_engine::{Display, Engine, Marks, Out, Shows, Signal, Start, Stats, Target, What};
+use studio_services::app::Studio;
+use studio_services::broadcast::Files;
+
+/// The scene being edited (what goes out, outside studio mode), and what goes out in studio mode.
+const PREVIEW: usize = 0;
+const PROGRAM: usize = 1;
+
+/// One of the two pictures.
+#[derive(Default)]
+struct Screen {
+    // The engine lets go of it before it is gone.
+    display: Option<Display>,
+    pane: Option<Pane>,
+}
+
+pub enum Power {
+    Starting,
+    On,
+    /// What went wrong.
+    Off(String),
+}
+
+pub struct Desk {
+    screens: [Screen; 2],
+    // After its displays.
+    engine: Option<Engine>,
+    pub power: Power,
+    studio: Studio,
+    locale: Locale,
+    editor: Editor,
+    files: Files,
+    settings: Broadcast,
+    mouse: Mouse,
+    cursor: Cursor,
+    /// Each source's sound, by its id.
+    levels: HashMap<String, f32>,
+    stats: Stats,
+    live: bool,
+    recording: bool,
+    /// Asking where to stream.
+    starting: bool,
+    /// What to tell, and whether it is bad news.
+    message: (SharedString, bool),
+    menus: Menus,
+    copied_transform: Option<Transform>,
+    copied_filters: Option<String>,
+    save_at: Option<Instant>,
+    ticks: u32,
+    shown: bool,
+    focus: FocusHandle,
+    window: AnyWindowHandle,
+}
+
+/// OBS's names of the languages; Valencian uses the Catalan one.
+fn engine_locale(l: Locale) -> &'static str {
+    match l {
+        Locale::En => "en-US",
+        Locale::Es => "es-ES",
+        Locale::PtBr => "pt-BR",
+        Locale::Zh => "zh-CN",
+        Locale::Fr => "fr-FR",
+        Locale::It => "it-IT",
+        Locale::De => "de-DE",
+        Locale::Ru => "ru-RU",
+        Locale::Ko => "ko-KR",
+        Locale::Ja => "ja-JP",
+        Locale::Hi => "hi-IN",
+        Locale::Ca | Locale::CaValencia => "ca-ES",
+        Locale::Uk => "uk-UA",
+        Locale::Eu => "eu-ES",
+        Locale::Gl => "gl-ES",
+    }
+}
+
+/// Where the engine is: next to the app, or anywhere while developing. Linux has the system's.
+fn engine_dir() -> PathBuf {
+    let named = std::env::var_os("TRIGGLOW_OBS_DIR").filter(|_| cfg!(debug_assertions)).map(PathBuf::from);
+    named.or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("engine"))).unwrap_or_default()
+}
+
+impl Desk {
+    pub fn new(studio: Studio, locale: Locale, window: &mut Window, cx: &mut Context<Self>) -> Desk {
+        let settings = studio.broadcast();
+        let tall = window.display(cx).map_or(1080., |d| f32::from(d.bounds().size.height) * window.scale_factor());
+        let canvas = size_of(settings.canvas).map_or_else(|| canvas_for(tall.round() as u32), |(w, h)| Size::new(w.into(), h.into()));
+        let t = |key| tr(locale, key);
+        let files = Files::new(studio.data_dir().join("studio"), t("studio.default.collection"));
+        let editor = Editor::new(files.read(canvas).unwrap_or_else(|| starter(locale, canvas)), HERE);
+        cx.observe_window_activation(window, |d, _, cx| d.check_menus(cx)).detach();
+        // One frame first: the engine takes a moment to load.
+        cx.spawn_in(window, async move |this: WeakEntity<Desk>, cx: &mut AsyncWindowContext| {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let _ = this.update(cx, |d, cx| d.power_on(canvas, cx));
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if this.update(cx, |d, cx| d.tick(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Desk {
+            screens: Default::default(),
+            engine: None,
+            power: Power::Starting,
+            studio,
+            locale,
+            editor,
+            files,
+            settings,
+            mouse: Mouse::default(),
+            cursor: Cursor::Arrow,
+            levels: HashMap::new(),
+            stats: Stats::default(),
+            live: false,
+            recording: false,
+            starting: false,
+            message: Default::default(),
+            menus: Menus::default(),
+            copied_transform: None,
+            copied_filters: None,
+            save_at: None,
+            ticks: 0,
+            shown: true,
+            focus: cx.focus_handle(),
+            window: window.window_handle(),
+        }
+    }
+
+    fn t(&self, key: &str) -> SharedString {
+        tr(self.locale, key).to_owned().into()
+    }
+    fn t_with(&self, key: &str, vars: &[(&str, &str)]) -> SharedString {
+        tr_with(self.locale, key, vars).into()
+    }
+    fn say(&mut self, text: SharedString, bad: bool) {
+        self.message = (text, bad);
+    }
+    /// One of `studio.err.*`, or what the engine said.
+    fn say_error(&mut self, error: &str) {
+        let known = self.t(&format!("studio.err.{error}"));
+        let text = if known.starts_with("studio.err.") { self.t_with("studio.err.generic", &[("error", error)]) } else { known };
+        self.say(text, true);
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    // ---- The engine
+
+    fn power_on(&mut self, canvas: Size, cx: &mut Context<Self>) {
+        let start = Start { dir: &engine_dir(), data: &self.studio.data_dir().join("studio"), locale: engine_locale(self.locale), canvas };
+        match Engine::start(&start, &self.settings) {
+            Ok(mut engine) => {
+                engine.set_overlays(self.studio.overlay_base());
+                self.engine = Some(engine);
+                self.power = Power::On;
+                self.changed(cx);
+            }
+            Err(e) => {
+                eprintln!("[engine] {e}");
+                self.power = Power::Off(e);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Before the window goes away.
+    pub fn power_off(&mut self) {
+        self.save();
+        self.screens = Default::default();
+        self.engine = None;
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.save_at.is_some_and(|at| at <= Instant::now()) {
+            self.save();
+        }
+        let Some(engine) = &mut self.engine else { return };
+        let signals = engine.signals();
+        let second = self.ticks.is_multiple_of(20);
+        if self.ticks.is_multiple_of(5) && engine.read_sizes(&mut self.editor) {
+            engine.show(&mut self.editor);
+            self.mark();
+        }
+        let Some(engine) = &mut self.engine else { return };
+        let mut redraw = second || !signals.is_empty();
+        if self.shown {
+            let levels = engine.levels();
+            // A silent mixer isn't drawn again.
+            redraw |= levels.iter().any(|(id, db)| *db > -60. || self.levels.get(id).is_some_and(|was| *was > -60.));
+            self.levels = levels;
+        }
+        if second {
+            self.stats = engine.stats();
+            self.live = engine.active(Out::Stream);
+            self.recording = engine.active(Out::Record);
+        }
+        signals.into_iter().for_each(|s| self.on_signal(s));
+        if redraw && self.shown {
+            cx.notify();
+        }
+    }
+
+    fn on_signal(&mut self, Signal(out, what): Signal) {
+        let file = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        match (out, what) {
+            (Out::Replay, _) => {}
+            (Out::Stream, What::Started) => self.live = true,
+            (Out::Stream, What::Reconnecting) => self.say(self.t("studio.reconnecting"), true),
+            (Out::Stream, What::Reconnected) => self.say("".into(), false),
+            (Out::Record, What::Started) => self.recording = true,
+            (Out::Record, What::Saved(path)) => self.say(self.t_with("studio.recSaved", &[("file", &file(&path))]), false),
+            (Out::Record, What::Copied(Ok(path))) => self.say(self.t_with("studio.remuxed", &[("file", &file(&path))]), false),
+            (Out::Record, What::Copied(Err(_))) => self.say(self.t("studio.remuxFailed"), true),
+            (_, What::Stopped(how)) => {
+                if out == Out::Stream {
+                    self.live = false;
+                } else {
+                    self.recording = false;
+                }
+                if let Err(e) = how {
+                    self.say_error(&e);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn go_live(&mut self, cx: &mut Context<Self>) {
+        if self.starting || self.live {
+            return;
+        }
+        self.starting = true;
+        self.say("".into(), false);
+        let studio = self.studio.clone();
+        let asked = tokio::spawn(async move { studio.stream_target().await });
+        cx.spawn(async move |this: WeakEntity<Desk>, cx: &mut AsyncApp| {
+            let target = asked.await.unwrap_or(Err("offline"));
+            let _ = this.update(cx, |d, cx| {
+                d.starting = false;
+                let started = match (target, &mut d.engine) {
+                    (Ok((server, key)), Some(engine)) => engine.start_stream(&server, &key),
+                    (Err(e), _) => Err(e.to_owned()),
+                    _ => return,
+                };
+                match started {
+                    Ok(()) => d.live = true,
+                    Err(e) => d.say_error(&e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn record(&mut self, on: bool) {
+        let Some(engine) = &mut self.engine else { return };
+        if !on {
+            engine.stop(Out::Record);
+        } else if let Err(e) = engine.start_recording() {
+            self.say_error(&e);
+        } else {
+            self.recording = true;
+        }
+    }
+    fn stop_stream(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.stop(Out::Stream);
+        }
+    }
+
+    // ---- The scenes
+
+    /// Something was done to them: it shows, and it is saved in a moment.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(engine) = &mut self.engine {
+            engine.show(&mut self.editor);
+        }
+        self.point();
+        self.save_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+        cx.notify();
+    }
+    fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor) -> R) -> R {
+        let r = f(&mut self.editor);
+        self.changed(cx);
+        r
+    }
+    fn save(&mut self) {
+        if self.save_at.take().is_some()
+            && let Err(e) = self.files.save(&self.editor.collection)
+        {
+            eprintln!("[scenes] {e}");
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.live || self.recording || self.starting
+    }
+    /// Another collection takes the place of this one. Not while something is going out.
+    fn reopen(&mut self, change: impl FnOnce(&mut Files) -> std::io::Result<()>, cx: &mut Context<Self>) {
+        if self.busy() {
+            return self.say(self.t("studio.imp.err.busy"), true);
+        }
+        self.save();
+        if let Err(e) = change(&mut self.files) {
+            eprintln!("[scenes] {e}");
+        }
+        let canvas = self.editor.collection.canvas;
+        self.editor = Editor::new(self.files.read(canvas).unwrap_or_else(|| starter(self.locale, canvas)), HERE);
+        self.mouse = Mouse::default();
+        self.changed(cx);
+    }
+
+    // ---- The pictures
+
+    /// Each one at what it has to show.
+    fn point(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let shows = if self.editor.program.is_some() { Shows::Only(self.editor.scene().id.clone()) } else { Shows::Program };
+        if let Some(d) = &mut self.screens[PREVIEW].display {
+            engine.point(d, shows);
+        }
+        self.mark();
+    }
+    fn mark(&self) {
+        if let Some(d) = &self.screens[PREVIEW].display {
+            d.mark(Marks::of(&self.editor, &self.mouse));
+        }
+    }
+
+    /// Under the element that keeps its place; None: nowhere.
+    fn place(&mut self, which: usize, at: Option<Place>, window: &Window) {
+        let (Some(engine), screen) = (&self.engine, &mut self.screens[which]) else { return };
+        if screen.pane.is_none() && at.is_some() {
+            screen.pane = Pane::new(window);
+        }
+        let Some(pane) = &mut screen.pane else { return };
+        let resized = pane.place(at);
+        match &screen.display {
+            Some(d) if resized => d.resize(pane.size().0, pane.size().1),
+            None if at.is_some() => {
+                screen.display = engine.display(Target::new(pane.id()), pane.size(), Shows::Program);
+                if which == PREVIEW {
+                    self.point();
+                }
+            }
+            _ => {}
+        }
+        if let Some(d) = &self.screens[which].display {
+            d.set_enabled(at.is_some());
+        }
+    }
+    /// Whether the editor is what the window shows.
+    pub fn show(&mut self, on: bool, locale: Locale, window: &Window, cx: &mut Context<Self>) {
+        self.locale = locale;
+        if std::mem::replace(&mut self.shown, on) != on && !on {
+            self.close_menus(cx);
+            self.place(PREVIEW, None, window);
+            self.place(PROGRAM, None, window);
+        }
+    }
+
+    /// Where that is on the canvas, and canvas pixels per pixel.
+    fn on_canvas(&self, p: Point<Pixels>, b: Bounds<Pixels>, k: f32) -> ((f64, f64), f64) {
+        let c = self.editor.collection.canvas;
+        let px = |v: Pixels| f64::from(f32::from(v) * k);
+        let region = Region::new((c.width, c.height), (px(b.size.width), px(b.size.height)));
+        (region.to_canvas((px(p.x - b.left()), px(p.y - b.top()))), region.per_px)
+    }
+    fn press(&mut self, e: &MouseDownEvent, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window, cx);
+        let ((at, per_px), under) = (self.on_canvas(e.position, b, window.scale_factor()), self.mouse.hover);
+        match e.button {
+            MouseButton::Left if e.click_count == 2 && under.is_some() => {
+                self.mouse.release();
+                self.open_item(under.expect("just seen"), window, cx);
+            }
+            MouseButton::Left => self.mouse.press(&mut self.editor, at, per_px, keys(e.modifiers)),
+            MouseButton::Right => {
+                self.editor.select(under, false);
+                let entries = match under {
+                    Some(id) => self.item_menu(id, cx),
+                    None => vec![menu::item(self.t("studio.addSource"), |d, window, cx| d.pick_source(window, cx))],
+                };
+                self.open_menu(entries, e.position, window, cx);
+            }
+            _ => return,
+        }
+        self.mark();
+        cx.notify();
+    }
+    fn moved(&mut self, e: &MouseMoveEvent, b: Bounds<Pixels>, k: f32, cx: &mut Context<Self>) {
+        let (at, per_px) = self.on_canvas(e.position, b, k);
+        let (again, cursor) = self.mouse.moved(&mut self.editor, at, per_px, keys(e.modifiers));
+        if self.mouse.dragging() && again {
+            self.changed(cx);
+        } else if again || cursor != self.cursor {
+            self.mark();
+            cx.notify();
+        }
+        self.cursor = cursor;
+    }
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if self.mouse.dragging() {
+            self.mouse.release();
+            self.changed(cx);
+        }
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
+        let step = if m.shift { 10. } else { 1. };
+        let by = match key {
+            "left" => (-step, 0.),
+            "right" => (step, 0.),
+            "up" => (0., -step),
+            "down" => (0., step),
+            "z" if m.control && !m.shift => return self.edit(cx, Editor::undo),
+            "y" | "z" if m.control => return self.edit(cx, Editor::redo),
+            "delete" => return self.remove_selected(window, cx),
+            _ => return,
+        };
+        if m.control || m.alt {
+            return;
+        }
+        let e = &self.editor;
+        let free = e.scene().items.iter().filter(|i| e.selected.contains(&i.id) && !i.locked && !e.is_alerts(i));
+        let to: Vec<_> = free.map(|i| (i.id, e.outline(i))).collect();
+        if !to.is_empty() {
+            cx.stop_propagation();
+            self.edit(cx, |e| to.into_iter().for_each(|(id, r)| e.set_outline(id, studio_core::studio::editor::Rect { x: r.x + by.0, y: r.y + by.1, ..r }, "nudge")));
+        }
+    }
+}
+
+fn keys(m: Modifiers) -> Keys {
+    Keys { control: m.control, alt: m.alt, shift: m.shift }
+}
+
+fn starter(locale: Locale, canvas: Size) -> studio_core::studio::scenes::Collection {
+    let t = |key| tr(locale, key);
+    let names = DefaultNames {
+        scene: t("studio.default.scene"),
+        display: t("studio.default.display"),
+        game: t("studio.default.game"),
+        desktop: t("studio.default.desktop"),
+        mic: t("studio.default.mic"),
+    };
+    default_collection(&names, &HERE, canvas)
+}

@@ -180,6 +180,8 @@ pub struct Engine {
     signal: Sender<Signal>,
     scenes: HashMap<String, LiveScene>,
     sources: HashMap<String, LiveSource>,
+    /// The kinds of source it can make.
+    kinds: HashSet<String>,
     cpu: Owned,
     /// When the bytes were last counted, to know how fast they go.
     counted: (Instant, [u64; 2], [u32; 2]),
@@ -228,6 +230,7 @@ impl Engine {
             signal,
             scenes: HashMap::new(),
             sources: HashMap::new(),
+            kinds: HashSet::new(),
             cpu,
             counted: (Instant::now(), [0; 2], [0; 2]),
         };
@@ -237,6 +240,7 @@ impl Engine {
         }
         engine.set_monitoring();
         engine.load_modules(how.dir);
+        engine.kinds = list(obs_enum_input_types).collect();
         Ok(engine)
     }
 
@@ -389,6 +393,12 @@ impl Engine {
         changed
     }
 
+    /// As this version of OBS has it: an older one, on Linux, may only know the first one of its kind. None: it hasn't.
+    fn kind_here(&self, kind: &str) -> Option<String> {
+        let first = kind.rsplit_once("_v").filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit())).map(|(name, _)| name);
+        [Some(kind), first].into_iter().flatten().find(|k| self.kinds.contains(*k)).map(str::to_owned)
+    }
+
     fn show_source(&mut self, s: &Source) {
         let settings = self.settings_of(s);
         if self.sources.get(&s.id).is_some_and(|live| live.is.kind != s.kind) {
@@ -396,8 +406,9 @@ impl Engine {
         }
         let new = !self.sources.contains_key(&s.id);
         if new {
-            let handle = unsafe { obs_source_create(c(&s.kind).as_ptr(), c(&s.id).as_ptr(), data(&Value::Object(settings.clone())).get(), null_mut()) };
-            let Some(handle) = Owned::new(handle, obs_source_release) else { return eprintln!("[engine] no source of kind {}", s.kind) };
+            let Some(kind) = self.kind_here(&s.kind) else { return };
+            let handle = unsafe { obs_source_create(c(&kind).as_ptr(), c(&s.id).as_ptr(), data(&Value::Object(settings.clone())).get(), null_mut()) };
+            let Some(handle) = Owned::new(handle, obs_source_release) else { return };
             let meter = has_sound(s).then(|| Meter::new(handle.get()));
             self.sources.insert(s.id.clone(), LiveSource { filters: Vec::new(), meter, is: s.clone(), settings: settings.clone(), handle });
         }
@@ -519,9 +530,9 @@ impl Engine {
         self.sources.iter().filter_map(|(id, s)| Some((id.clone(), level(s.meter.as_ref()?)))).collect()
     }
 
-    /// The kinds of source it can make.
-    pub fn kinds(&self) -> HashSet<String> {
-        list(obs_enum_input_types).collect()
+    /// Whether it can make that kind of source.
+    pub fn has(&self, kind: &str) -> bool {
+        self.kind_here(kind).is_some()
     }
     /// The encoders for the stream this computer has, the best first.
     pub fn encoders(&self) -> Vec<&'static str> {

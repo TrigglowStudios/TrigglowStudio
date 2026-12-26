@@ -33,6 +33,8 @@ pub enum FieldEvent {
     Typed,
     /// Enter, or the focus went elsewhere, with something changed.
     Done,
+    /// Enter, changed or not.
+    Entered,
 }
 
 pub struct Field {
@@ -112,6 +114,11 @@ impl Field {
         self.text = text.to_owned();
         self.selected = text.len()..text.len();
         (self.marked, self.changed) = (None, false);
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        (self.selected, self.reversed) = (0..self.text.len(), false);
         cx.notify();
     }
 
@@ -347,10 +354,7 @@ impl Render for Field {
             .on_action(cx.listener(|f, _: &End, _, cx| f.move_to(f.text.len(), cx)))
             .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.select_to(0, cx)))
             .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.select_to(f.text.len(), cx)))
-            .on_action(cx.listener(|f, _: &SelectAll, _, cx| {
-                f.move_to(0, cx);
-                f.select_to(f.text.len(), cx);
-            }))
+            .on_action(cx.listener(|f, _: &SelectAll, _, cx| f.select_all(cx)))
             .on_action(cx.listener(|f, _: &Copy, _, cx| f.copy(cx)))
             .on_action(cx.listener(|f, _: &Cut, window, cx| {
                 f.copy(cx);
@@ -361,7 +365,10 @@ impl Render for Field {
                     f.replace_text_in_range(None, &text, window, cx);
                 }
             }))
-            .on_action(cx.listener(|f, _: &Enter, _, cx| f.done(cx)))
+            .on_action(cx.listener(|f, _: &Enter, _, cx| {
+                f.done(cx);
+                cx.emit(FieldEvent::Entered);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|f, e: &MouseDownEvent, window, cx| {

@@ -31,6 +31,8 @@ pub enum Ask {
     Profile,
     /// It is where the app's settings used to be.
     Settings,
+    /// It is where the broadcast editor goes.
+    Editor,
 }
 
 type Rect = (i32, i32, u32, u32);
@@ -106,6 +108,8 @@ impl Panel {
                         let _ = said.send(Ask::Nav(nav, at.to_owned()));
                     } else if nav == Nav::Allow && at.contains("/app/settings?") && at.contains("tab=desktop") {
                         let _ = said.send(Ask::Settings);
+                    } else if nav == Nav::Allow && url::Url::parse(at).is_ok_and(|u| u.path() == "/app/studio") {
+                        let _ = said.send(Ask::Editor);
                     }
                 }
             })

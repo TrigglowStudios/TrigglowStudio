@@ -1,6 +1,7 @@
 //! Trigglow Studio.
 #![allow(clippy::too_many_arguments)] // the pieces of a screen take what they show
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod desk;
 mod field;
 mod frames;
 mod hotkeys;

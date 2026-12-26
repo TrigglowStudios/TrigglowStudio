@@ -423,6 +423,9 @@ impl Studio {
     pub(crate) fn keep(&self, key: &str, value: serde_json::Value) {
         self.save(|c| c.set_extra(key, value));
     }
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.0.o.data_dir
+    }
     pub(crate) fn api(&self) -> &Api {
         &self.0.api
     }

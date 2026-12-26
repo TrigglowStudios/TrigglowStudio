@@ -1,4 +1,5 @@
 //! The window: the title bar and, under it, the screen that is due.
+use crate::desk::Desk;
 use crate::hotkeys::{CLIP, Hotkeys, Problem};
 use crate::native;
 use crate::obs_card::ObsCard;
@@ -46,6 +47,9 @@ pub struct Shell {
     window: AnyWindowHandle,
     /// A page of ours in the panel is recording a shortcut.
     capturing_in_page: bool,
+    /// The broadcast editor, once it has been opened, and whether it is what shows.
+    desk: Option<Entity<Desk>>,
+    pub editing: bool,
     /// Closed to the tray.
     hidden: bool,
     tray: Tray,
@@ -198,6 +202,8 @@ impl Shell {
             opening: false,
             window: window.window_handle(),
             capturing_in_page: false,
+            desk: None,
+            editing: false,
             hidden: false,
             tray,
             next_page: None,
@@ -253,7 +259,10 @@ impl Shell {
                     panel.set_session(None);
                 }
                 self.linking = None;
-                self.settings.open = false;
+                (self.settings.open, self.editing) = (false, false);
+                if let Some(desk) = self.desk.take() {
+                    desk.update(cx, |d, _| d.power_off());
+                }
                 self.session = token;
             }
         }
@@ -309,7 +318,7 @@ impl Shell {
 
     /// A page of the panel, as soon as it shows.
     pub fn open_page(&mut self, path: &str) {
-        self.settings.open = false;
+        (self.settings.open, self.editing) = (false, false);
         match self.panel.borrow().as_ref() {
             Some(panel) => panel.open(path),
             None => self.next_page = Some(path.to_owned()),
@@ -375,6 +384,11 @@ impl Shell {
             }
             Ask::Settings => {
                 self.settings.open = self.state.view == View::Panel;
+                cx.notify();
+            }
+            Ask::Editor => {
+                self.editing = self.state.view == View::Panel;
+                self.web(Panel::back); // the page it was opened from, for when it closes
                 cx.notify();
             }
             Ask::Nav(Nav::SignIn, _) => self.studio.session_gone(),
@@ -489,6 +503,9 @@ impl Shell {
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.studio.install_update(false); // what was downloaded and not installed yet
         self.save_window(window);
+        if let Some(desk) = self.desk.take() {
+            desk.update(cx, |d, _| d.power_off());
+        }
         self.panel.take();
         self.tray.remove();
         cx.quit();
@@ -513,13 +530,24 @@ impl Render for Shell {
             self.ensure_panel(window, cx);
         }
         if let Some(panel) = self.panel.borrow_mut().as_mut() {
-            panel.show(in_panel && !self.settings.open && !self.hidden);
+            panel.show(in_panel && !self.settings.open && !self.editing && !self.hidden);
+        }
+        let editing = in_panel && self.editing && !self.settings.open;
+        if editing && self.desk.is_none() {
+            let (studio, locale) = (self.studio.clone(), self.state.locale);
+            let desk = cx.new(|cx| Desk::new(studio, locale, window, cx));
+            desk.update(cx, |d, cx| d.focus(window, cx));
+            self.desk = Some(desk);
+        }
+        if let Some(desk) = &self.desk {
+            desk.update(cx, |d, cx| d.show(editing && !self.hidden, self.state.locale, window, cx));
         }
         let screen = match self.state.view {
             View::Loading => div().into_any_element(),
             View::SignIn => self.signin(cx).into_any_element(),
             View::Onboarding => self.onboarding(cx).into_any_element(),
             View::Panel if self.settings.open => self.settings(window, cx).into_any_element(),
+            View::Panel if editing => div().size_full().children(self.desk.clone()).into_any_element(),
             View::Panel => {
                 let panel = self.panel.clone();
                 canvas(

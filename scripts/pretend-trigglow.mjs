@@ -15,7 +15,7 @@ const FEED = `version: 99.0.0\nfiles:\n  - url: Trigglow-99.0.0.AppImage\n    sh
 
 const PANEL = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">
 <style>iframe{border:0;width:100%;display:block;margin:4px 0}#pages{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}</style>
-<div id="pages"></div><script>
+<button id="studio" onclick="history.pushState(null, '', '/app/studio')">Studio</button><div id="pages"></div><script>
 const O = window.__trigglowPages;
 const say = (...a) => fetch('/log?' + encodeURIComponent(a.join(' ')));
 say('origin', O);
