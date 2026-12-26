@@ -17,9 +17,9 @@ pub enum Problem {
 
 pub struct Hotkeys {
     manager: Option<GlobalHotKeyManager>,
-    on: Vec<(HotKey, &'static str)>,
-    wanted: Vec<(&'static str, String)>,
-    pub problems: BTreeMap<&'static str, Problem>,
+    on: Vec<(HotKey, String)>,
+    wanted: Vec<(String, String)>,
+    pub problems: BTreeMap<String, Problem>,
 }
 
 impl Hotkeys {
@@ -35,18 +35,19 @@ impl Hotkeys {
         (Hotkeys { manager, on: Vec::new(), wanted: Vec::new(), problems: BTreeMap::new() }, pressed)
     }
 
-    pub fn action(&self, id: u32) -> Option<&'static str> {
-        self.on.iter().find(|(key, _)| key.id() == id).map(|(_, action)| *action)
+    pub fn action(&self, id: u32) -> Option<&str> {
+        self.on.iter().find(|(key, _)| key.id() == id).map(|(_, action)| action.as_str())
     }
 
-    /// `paused`: while a new one is being pressed, or nobody has signed in, none is ours.
-    pub fn apply(&mut self, prefs: &Prefs, paused: bool) {
+    /// `editor`: its own. `paused`: while a new one is being pressed, or nobody has signed in, none is ours.
+    pub fn apply(&mut self, prefs: &Prefs, editor: Vec<(String, String)>, paused: bool) {
         let mut wanted = Vec::new();
         if !paused {
             if prefs.clip_enabled {
-                wanted.push((CLIP, prefs.clip_hotkey.clone()));
+                wanted.push((CLIP.to_owned(), prefs.clip_hotkey.clone()));
             }
-            wanted.extend(prefs.control_hotkeys.iter().cloned());
+            wanted.extend(prefs.control_hotkeys.iter().map(|(action, keys)| (action.to_string(), keys.clone())));
+            wanted.extend(editor);
         }
         if wanted == self.wanted {
             return;
@@ -59,12 +60,12 @@ impl Hotkeys {
         }
         for (action, accelerator) in &self.wanted {
             let Ok(key) = accelerator.parse::<HotKey>() else {
-                self.problems.insert(action, Problem::Invalid);
+                self.problems.insert(action.clone(), Problem::Invalid);
                 continue;
             };
             match manager.register(key) {
-                Ok(()) => self.on.push((key, action)),
-                Err(_) => drop(self.problems.insert(action, Problem::InUse)),
+                Ok(()) => self.on.push((key, action.clone())),
+                Err(_) => drop(self.problems.insert(action.clone(), Problem::InUse)),
             }
         }
     }
@@ -73,6 +74,12 @@ impl Hotkeys {
 /// "CommandOrControl+Alt+C", as the settings keep it. None until it is a real combination: a modifier and a key, or an
 /// F key with Shift.
 pub fn accelerator(k: &Keystroke) -> Option<String> {
+    let keys = held(k)?;
+    let (m, function) = (k.modifiers, k.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()));
+    (m.control || m.platform || m.alt || (m.shift && function)).then_some(keys)
+}
+/// One to hold: it isn't taken from the rest, so a key on its own will do.
+pub fn held(k: &Keystroke) -> Option<String> {
     let named = [
         ("up", "Up"),
         ("down", "Down"),
@@ -97,9 +104,6 @@ pub fn accelerator(k: &Keystroke) -> Option<String> {
         None => return None,
     };
     let m = k.modifiers;
-    if !(m.control || m.platform || m.alt || (m.shift && function)) {
-        return None;
-    }
     let mods = [(m.control || m.platform, "CommandOrControl"), (m.alt, "Alt"), (m.shift, "Shift")];
     Some(mods.iter().filter(|(on, _)| *on).map(|(_, name)| *name).chain([key.as_str()]).collect::<Vec<_>>().join("+"))
 }
@@ -127,6 +131,7 @@ mod tests {
         }
         // Alone they would take a key away from every other program.
         assert_eq!([press("c"), press("shift-c"), press("f9"), press("ctrl-ñ")], [const { None }; 4]);
+        assert_eq!(held(&Keystroke::parse("f9").unwrap()).as_deref(), Some("F9"));
         assert!("CommandOrControl+Minus".parse::<HotKey>().is_ok() && "CommandOrControl+Equal".parse::<HotKey>().is_ok());
         assert_eq!(pretty("CommandOrControl+Alt+C"), "Ctrl + Alt + C");
     }

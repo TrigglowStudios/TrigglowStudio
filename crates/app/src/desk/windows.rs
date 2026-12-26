@@ -58,12 +58,31 @@ impl Desk {
         });
     }
 
+    /// An encoder's own settings.
+    pub fn open_encoder(&mut self, id: &str, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let (desk, id) = (cx.entity(), format!("{ENCODER}{id}"));
+        self.open_dialog(name, (640., 620.), window, cx, move |_, cx| Alone(cx.new(|cx| Props::new(desk, id, None, cx))));
+    }
+
     fn properties(&self, source: &str, filter: Option<&str>) -> Vec<Property> {
+        if let Some(id) = source.strip_prefix(ENCODER) {
+            let changed = self.settings.encoder_settings.get(id).cloned().unwrap_or_default();
+            return self.engine.as_ref().map(|e| e.encoder_properties(id, &changed)).unwrap_or_default();
+        }
         let id = self.editor.source(source).map(|s| &s.id);
         self.engine.as_ref().zip(id).map(|(e, id)| e.properties(id, filter)).unwrap_or_default()
     }
     /// `value`: None presses it.
     fn set_property(&mut self, source: &str, filter: Option<&str>, property: &str, value: Option<&Value>, cx: &mut Context<Self>) {
+        if let Some(id) = source.strip_prefix(ENCODER) {
+            let mut all = json!(self.settings.encoder_settings);
+            match value {
+                Some(v) => all[id][property] = v.clone(),
+                // Its only button of ours: as it came.
+                None => all[id] = json!({}),
+            }
+            return self.set(&json!({ "encoderSettings": all }), cx);
+        }
         let id = self.editor.source(source).map(|s| s.id.clone());
         let Some((engine, id)) = self.engine.as_mut().zip(id) else { return };
         let settings = match value {
@@ -91,6 +110,9 @@ impl Desk {
         ]
     }
 }
+
+/// Before an encoder's name, where a source's goes: no source starts with a control character.
+const ENCODER: &str = "\u{1}";
 
 fn ok(text: SharedString) -> Stateful<Div> {
     btn_primary("ok", true).on_click(|_, window, _| window.remove_window()).child(text)
@@ -250,8 +272,11 @@ impl Render for Props {
 struct Alone(Entity<Props>);
 impl Render for Alone {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let done = self.0.read(cx).desk.read(cx).t("studio.ok");
-        div().size_full().flex().flex_col().child(div().flex_1().min_h_0().child(self.0.clone())).child(foot().child(ok(done)))
+        let props = self.0.read(cx);
+        let t = |key| props.desk.read(cx).t(key);
+        let (done, encoder) = (t("studio.ok"), props.source.starts_with(ENCODER).then(|| t("studio.encoderReset")));
+        let reset = encoder.map(|words| btn("reset", true).child(words).on_click(cx.listener(|w, _, _, cx| w.0.update(cx, |p, cx| p.set("", None, cx)))));
+        div().size_full().flex().flex_col().child(div().flex_1().min_h_0().child(self.0.clone())).child(foot().children(reset).child(ok(done)))
     }
 }
 

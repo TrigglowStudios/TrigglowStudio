@@ -2,6 +2,7 @@
 use crate::field::{Field, FieldEvent};
 use crate::hotkeys::{self, CLIP, Problem};
 use crate::obs_card::Fix;
+use crate::settings_studio;
 use crate::shell::Shell;
 use crate::ui::*;
 use crate::widgets::*;
@@ -12,6 +13,7 @@ use std::rc::Rc;
 use studio_core::config::{ClipQuality, UploadMode, Visibility};
 use studio_core::game_highlights::default_highlights_dir;
 use studio_core::highlight::Sensitivity;
+use studio_core::hotkey::CONTROL_ACTIONS;
 use studio_core::obs_detect::LinkState;
 use studio_services::app::{CLIP_MIN_SECONDS, LengthStatus, State};
 use studio_services::autostart::{autostarts, set_autostart};
@@ -22,11 +24,18 @@ use studio_services::updater::Update;
 enum Tab {
     #[default]
     Obs,
+    Studio,
     Clips,
     Hotkeys,
     General,
 }
-const TABS: [(Tab, &str); 4] = [(Tab::Obs, "settings.tab.obs"), (Tab::Clips, "settings.tab.clips"), (Tab::Hotkeys, "settings.tab.hotkeys"), (Tab::General, "settings.tab.general")];
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Obs, "settings.tab.obs"),
+    (Tab::Studio, "settings.tab.studio"),
+    (Tab::Clips, "settings.tab.clips"),
+    (Tab::Hotkeys, "settings.tab.hotkeys"),
+    (Tab::General, "settings.tab.general"),
+];
 
 const ALERTS: [&str; 5] = ["skip", "toggle-mute", "toggle-pause", "clear", "repeat"];
 const MUSIC: [&str; 6] = ["music-skip", "music-toggle-pause", "music-volume-up", "music-volume-down", "music-clear", "music-toggle-requests"];
@@ -40,7 +49,8 @@ pub struct Settings {
     /// Opens with the system.
     autostart: bool,
     /// The shortcut being pressed anew: an action, or the clip.
-    pub capturing: Option<&'static str>,
+    pub capturing: Option<String>,
+    /// Of the shortcut being pressed; otherwise of the whole screen, so that Escape still closes it afterwards.
     keys: FocusHandle,
     /// The length while its handle is being dragged.
     dragged: Option<u32>,
@@ -48,6 +58,7 @@ pub struct Settings {
     title: Entity<Field>,
     announce: Entity<Field>,
     games: Entity<Field>,
+    pub studio: settings_studio::Tab,
 }
 
 impl Settings {
@@ -67,6 +78,7 @@ impl Settings {
             title: field(&p.clip_title, 100, |s, text| s.studio.set_prefs(|p| p.clip_title = text)),
             announce: field(&p.clip_announce_text, 200, |s, text| s.studio.set_prefs(|p| p.clip_announce_text = text)),
             games: field(&p.game_highlights_dir, 500, |s, text| s.studio.set_prefs(|p| p.game_highlights_dir = text)),
+            studio: settings_studio::Tab::new(window, cx),
             open: false,
             tab: Tab::default(),
             replay: Fix::default(),
@@ -90,7 +102,7 @@ fn length(seconds: u32) -> String {
 }
 
 impl Shell {
-    pub fn settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (now, connected) = (self.settings.tab, self.obs_connected());
         let chip = |color: Hsla, text: SharedString| {
             div().flex().items_center().gap(px(6.)).px(px(11.)).py(px(4.)).rounded(px(6.)).border_1().border_color(line()).text_size(px(13.)).child(dot(color)).child(text)
@@ -102,7 +114,8 @@ impl Shell {
             LinkState::Disconnected => (mute().into(), "settings.obs.disconnected"),
         };
         let server = if self.state.online { (rgb(OK), "settings.server.on") } else { (rgb(DANGER), "settings.server.off") };
-        let tabs = TABS.map(|(tab, key)| {
+        let editor = self.desk.is_some();
+        let tabs = TABS.into_iter().filter(|(tab, _)| *tab != Tab::Studio || editor).map(|(tab, key)| {
             div()
                 .id(key)
                 .flex()
@@ -128,16 +141,21 @@ impl Shell {
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.settings.tab = tab;
                     (s.menu, s.settings.capturing) = (None, None);
+                    if tab == Tab::Studio {
+                        s.look_at_studio(cx);
+                    }
                     cx.notify();
                 }))
         });
+        let tabs: Vec<_> = tabs.collect();
         let pane = match now {
             Tab::Obs => self.settings_obs(cx),
+            Tab::Studio => self.settings_studio(window, cx),
             Tab::Clips => self.settings_clips(window, cx),
             Tab::Hotkeys => self.settings_hotkeys(cx),
             Tab::General => self.settings_general(cx),
         };
-        div().id("settings").size_full().overflow_y_scroll().child(
+        div().id("settings").size_full().overflow_y_scroll().when(self.settings.capturing.is_none(), |d| d.track_focus(&self.settings.keys)).child(
             div()
                 .w_full()
                 .max_w(px(760.))
@@ -477,10 +495,14 @@ impl Shell {
 
     // ---- Shortcuts
 
-    fn keycap(&self, action: &'static str, now: Option<&String>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let capturing = self.settings.capturing == Some(action);
+    pub fn keycap(&self, action: &str, now: Option<&String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let capturing = self.settings.capturing.as_deref() == Some(action);
+        // Push to talk and to mute act while their keys are down.
+        let held = action.starts_with("ptt:") || action.starts_with("ptm:");
+        let (action, side) = (action.to_owned(), action.to_owned());
+        let pressed = action.clone();
         let text = match now {
-            _ if capturing => self.t("clip.press"),
+            _ if capturing => self.t(if held { "studio.hk.pressHold" } else { "clip.press" }),
             Some(keys) => hotkeys::pretty(keys).into(),
             None => self.t("ctl.unset"),
         };
@@ -492,29 +514,44 @@ impl Shell {
                     .text_color(rgb(ACCENT))
                     .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                         s.settings.capturing = None;
-                        s.bind_hotkeys();
+                        s.bind_hotkeys(cx);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
                         cx.stop_propagation();
-                        let Some(keys) = hotkeys::accelerator(&e.keystroke) else { return }; // still pressing
+                        let Some(keys) = (if held { hotkeys::held(&e.keystroke) } else { hotkeys::accelerator(&e.keystroke) }) else { return }; // still pressing
                         s.settings.capturing = None;
-                        s.set_hotkey(action, Some(keys));
+                        s.set_hotkey(&pressed, Some(keys), cx);
                         cx.notify();
                     }))
+                    .when(held, |b| {
+                        b.on_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            let MouseButton::Navigate(way) = e.button else { return };
+                            s.settings.capturing = None;
+                            s.set_hotkey(&side, Some(if way == NavigationDirection::Back { "Mouse4" } else { "Mouse5" }.into()), cx);
+                            cx.notify();
+                        }))
+                    })
             })
             .child(text)
             .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
-                if s.settings.capturing.is_none() && (e.is_keyboard() || s.settings.capturing != Some(action)) {
-                    s.settings.capturing = Some(action);
-                    s.bind_hotkeys(); // the system would keep the ones there are for itself
+                if s.settings.capturing.is_none() && (e.is_keyboard() || s.settings.capturing.as_ref() != Some(&action)) {
+                    s.settings.capturing = Some(action.clone());
+                    s.bind_hotkeys(cx); // the system would keep the ones there are for itself
                     window.focus(&s.settings.keys, cx);
                     cx.notify();
                 }
             }))
     }
 
-    fn set_hotkey(&mut self, action: &'static str, keys: Option<String>) {
+    pub fn set_hotkey(&mut self, action: &str, keys: Option<String>, cx: &mut Context<Self>) {
+        if action.contains(':') {
+            if let Some(desk) = &self.desk {
+                desk.update(cx, |d, cx| d.set_hotkey(action, &keys.unwrap_or_default(), cx));
+            }
+            return self.bind_hotkeys(cx);
+        }
+        let Some(action) = [CLIP].into_iter().chain(CONTROL_ACTIONS).find(|a| *a == action) else { return };
         self.studio.set_prefs(|p| match keys {
             Some(keys) if action == CLIP => p.clip_hotkey = keys,
             keys => {
@@ -523,10 +560,10 @@ impl Shell {
             }
         });
         self.state = self.studio.state();
-        self.bind_hotkeys();
+        self.bind_hotkeys(cx);
     }
 
-    fn key_problem(&self, action: &str) -> Option<Stateful<Div>> {
+    pub fn key_problem(&self, action: &str) -> Option<Stateful<Div>> {
         let problem = self.hotkeys.problems.get(action).filter(|_| self.settings.capturing.is_none())?;
         Some(status(self.t(if *problem == Problem::InUse { "clip.hk.in_use" } else { "clip.hk.invalid" }), Tone::Bad))
     }
@@ -552,7 +589,7 @@ impl Shell {
                                 .child(self.keycap(action, keys, cx).min_h(px(36.)))
                                 .when(keys.is_some(), |d| {
                                     d.child(link(SharedString::from(format!("remove-{action}"))).child(self.t("ctl.remove")).on_click(cx.listener(move |s, _, _, cx| {
-                                        s.set_hotkey(action, None);
+                                        s.set_hotkey(action, None, cx);
                                         cx.notify();
                                     })))
                                 }),

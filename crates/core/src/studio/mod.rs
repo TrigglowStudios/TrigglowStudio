@@ -15,7 +15,7 @@ pub(crate) fn num(v: &Value, default: f64, min: f64, max: f64) -> f64 {
 }
 
 /// At most `max` characters, counted as the web does.
-pub(crate) fn cut16(s: &str, max: usize) -> &str {
+pub fn cut16(s: &str, max: usize) -> &str {
     let mut len = 0;
     let end = s.char_indices().find(|(_, c)| {
         len += c.len_utf16();
@@ -37,6 +37,6 @@ pub(crate) fn is_id(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-pub(crate) fn is_hex(s: &str, prefix: &str, len: usize) -> bool {
+pub fn is_hex(s: &str, prefix: &str, len: usize) -> bool {
     s.strip_prefix(prefix).is_some_and(|h| h.len() == len && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }

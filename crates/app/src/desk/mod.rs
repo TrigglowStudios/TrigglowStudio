@@ -2,24 +2,29 @@
 //! shows, so the stream does too.
 mod dialog;
 mod docks;
-mod form;
+pub mod form;
 mod menu;
+pub mod output;
 mod pane;
 mod projectors;
 mod view;
 mod windows;
 
+use crate::system::{Held, set_ducking, set_priority};
 use docks::Docks;
 use gpui::*;
 use menu::{Entry, Menus};
+use output::canvas_of;
 use pane::{Pane, Place};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use studio_core::locale::Locale;
 use studio_core::studio::editor::{Editor, Transform};
 use studio_core::studio::mouse::{Cursor, Keys, Mouse, Region};
-use studio_core::studio::scenes::{DefaultNames, HERE, Size, canvas_for, default_collection};
+pub use studio_core::studio::scenes::HERE;
+use studio_core::studio::scenes::{Collection, DefaultNames, Size, canvas_for, default_collection};
 use studio_core::studio::settings::{Broadcast, size_of};
 use studio_core::texts::{tr, tr_with};
 
@@ -98,6 +103,15 @@ pub struct Desk {
     copied_transform: Option<Transform>,
     copied_filters: Option<String>,
     save_at: Option<Instant>,
+    /// The settings and the canvas the engine started with.
+    begun: (Broadcast, Size),
+    /// The screen's height.
+    tall: u32,
+    /// The last change waits for what is going out to end.
+    pub later: bool,
+    /// The shortcuts that act while held: the keys, whose sound, whether they mute it, and whether they are down.
+    held: Vec<(String, String, bool, Option<bool>)>,
+    keyboard: Option<Held>,
     ticks: u32,
     shown: bool,
     focus: FocusHandle,
@@ -135,7 +149,8 @@ impl Desk {
     pub fn new(studio: Studio, locale: Locale, web: crate::web::Place, window: &mut Window, cx: &mut Context<Self>) -> Desk {
         let settings = studio.broadcast();
         let tall = window.display(cx).map_or(1080., |d| f32::from(d.bounds().size.height) * window.scale_factor());
-        let canvas = size_of(settings.canvas).map_or_else(|| canvas_for(tall.round() as u32), |(w, h)| Size::new(w.into(), h.into()));
+        let tall = tall.round() as u32;
+        let canvas = canvas_of(&settings, tall);
         let t = |key| tr(locale, key);
         let files = Files::new(studio.data_dir().join("studio"), t("studio.default.collection"));
         let editor = Editor::new(files.read(canvas).unwrap_or_else(|| starter(locale, canvas)), HERE);
@@ -152,7 +167,19 @@ impl Desk {
             }
         })
         .detach();
+        // Often: whoever holds a key to talk is talking already.
+        cx.spawn(async move |this: WeakEntity<Desk>, cx: &mut AsyncApp| {
+            while this.update(cx, |d, cx| d.check_held(cx)).is_ok() {
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+            }
+        })
+        .detach();
         Desk {
+            begun: (settings.clone(), canvas),
+            tall,
+            later: false,
+            held: Vec::new(),
+            keyboard: None,
             screens: Default::default(),
             projectors: Vec::new(),
             engine: None,
@@ -182,10 +209,10 @@ impl Desk {
         }
     }
 
-    fn t(&self, key: &str) -> SharedString {
+    pub fn t(&self, key: &str) -> SharedString {
         tr(self.locale, key).to_owned().into()
     }
-    fn t_with(&self, key: &str, vars: &[(&str, &str)]) -> SharedString {
+    pub fn t_with(&self, key: &str, vars: &[(&str, &str)]) -> SharedString {
         tr_with(self.locale, key, vars).into()
     }
     fn say(&mut self, text: SharedString, bad: bool) {
@@ -198,6 +225,14 @@ impl Desk {
         self.say(text, true);
     }
 
+    pub fn collection(&self) -> &Collection {
+        &self.editor.collection
+    }
+    /// The device of one of the channels heard in every scene, if it is on.
+    pub fn channel_device(&self, channel: u8) -> Option<String> {
+        let source = self.editor.collection.sources.iter().find(|s| s.channel == Some(channel))?;
+        Some(source.settings.get("device_id").and_then(Value::as_str).unwrap_or("default").to_owned())
+    }
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }
@@ -211,6 +246,11 @@ impl Desk {
                 engine.set_overlays(self.studio.overlay_base());
                 self.engine = Some(engine);
                 self.power = Power::On;
+                set_priority(self.settings.process_priority);
+                if self.settings.disable_ducking {
+                    set_ducking(false);
+                }
+                self.find_held(cx);
                 self.changed(cx);
             }
             Err(e) => {
@@ -353,7 +393,7 @@ impl Desk {
         }
     }
 
-    fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.live || self.recording || self.starting
     }
     /// Another collection takes the place of this one. Not while something is going out.
@@ -369,6 +409,8 @@ impl Desk {
         self.editor = Editor::new(self.files.read(canvas).unwrap_or_else(|| starter(self.locale, canvas)), HERE);
         self.mouse = Mouse::default();
         self.changed(cx);
+        self.find_held(cx);
+        cx.emit(output::Rebound);
     }
 
     // ---- The pictures

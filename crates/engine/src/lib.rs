@@ -718,6 +718,10 @@ fn speakers(channels: &str) -> i32 {
 }
 
 /// Where monitored sound can play: id and name.
+/// The addresses of this computer a stream can leave from: each with its name.
+pub fn networks() -> Vec<(String, String)> {
+    properties::choices(unsafe { obs_get_output_properties(c"rtmp_output".as_ptr()) }, "bind_ip")
+}
 pub fn monitoring_devices() -> Vec<(String, String)> {
     extern "C" fn one(to: P, name: S, id: S) -> bool {
         unsafe { &mut *(to as *mut Vec<(String, String)>) }.push((text(id), text(name)));

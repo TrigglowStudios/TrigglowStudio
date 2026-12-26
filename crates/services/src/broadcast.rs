@@ -3,15 +3,16 @@ use crate::api::Api;
 use crate::app::Studio;
 use crate::secret;
 use reqwest::Method;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use studio_core::obs_fix::write_atomic;
 use studio_core::studio::scenes::{Collection, clean_name, read_collection, unique_name};
-use studio_core::studio::settings::{ACCOUNTS, Broadcast, MULTISTREAM, StreamKey, valid_server};
+use studio_core::studio::settings::{ACCOUNTS, Broadcast, MAX_KEYS, MULTISTREAM, StreamKey, valid_server};
+use studio_core::studio::{cut16, is_hex};
 use studio_core::{random_hex, studio::scenes::Size, studio::scenes::rescale_collection};
 
 /// A collection of scenes on disk.
@@ -189,6 +190,90 @@ pub async fn resolve(api: &Api, target: &str, keys: &[StreamKey]) -> Result<(Str
     }
 }
 
+/// An account that is linked; not `ready`: its key can't be read until it is linked again.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Account {
+    pub platform: String,
+    pub label: String,
+    pub ready: bool,
+}
+/// One of Multistream's.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Channel {
+    pub id: String,
+    pub platform: String,
+    #[serde(default)]
+    pub label: String,
+    pub enabled: bool,
+}
+/// Where the stream can go, besides the keys pasted here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Targets {
+    pub multistream: bool,
+    pub accounts: Vec<Account>,
+    pub channels: Vec<Channel>,
+    pub offline: bool,
+}
+pub async fn targets(api: &Api) -> Targets {
+    #[derive(Deserialize)]
+    struct Accounts {
+        accounts: Vec<Account>,
+    }
+    #[derive(Deserialize)]
+    struct Channels {
+        destinations: Vec<Channel>,
+    }
+    let (all, linked) = tokio::join!(ask::<Channels>(api, Method::GET, "/api/multistream"), ask::<Accounts>(api, Method::GET, "/api/studio/accounts"));
+    Targets {
+        offline: matches!((&all, &linked), (Err(0), Err(0))),
+        multistream: all.is_ok(),
+        channels: all.map(|m| m.destinations).unwrap_or_default(),
+        accounts: linked.map(|a| a.accounts).unwrap_or_default(),
+    }
+}
+
+/// Sets of the broadcast's settings, with a name. Those of the one in use are the app's; the rest keep theirs here.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Profiles {
+    pub current: String,
+    pub list: Vec<Profile>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Profile {
+    pub id: String,
+    /// Empty: the first one, never renamed.
+    pub name: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    settings: Value,
+}
+const MAX_PROFILES: usize = 50;
+
+impl Profiles {
+    fn read(raw: &Value) -> Profiles {
+        let mut list: Vec<Profile> = Vec::new();
+        for p in raw["list"].as_array().into_iter().flatten().take(MAX_PROFILES) {
+            let id = p["id"].as_str().unwrap_or_default();
+            if (id == "main" || is_hex(id, "prf-", 12)) && !list.iter().any(|x| x.id == id) {
+                list.push(Profile { id: id.into(), name: cut16(p["name"].as_str().unwrap_or_default().trim(), 80).into(), settings: p["settings"].clone() });
+            }
+        }
+        if list.is_empty() {
+            list.push(Profile { id: "main".into(), name: String::new(), settings: Value::Null });
+        }
+        let current = raw["current"].as_str().filter(|c| list.iter().any(|p| p.id == *c)).unwrap_or(&list[0].id).to_owned();
+        Profiles { current, list }
+    }
+    /// The settings to use from now on, if it is another one.
+    fn switch(&mut self, id: &str, now: &Broadcast) -> Option<Value> {
+        let to = self.list.iter().position(|p| p.id == id).filter(|_| id != self.current)?;
+        if let Some(from) = self.list.iter_mut().find(|p| p.id == self.current) {
+            from.settings = json!(now);
+        }
+        self.current = id.into();
+        Some(self.list[to].settings.take())
+    }
+}
+
 fn videos() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default();
     Some(home.join("Videos")).filter(|v| v.is_dir()).unwrap_or(home)
@@ -202,6 +287,75 @@ impl Studio {
     }
     pub fn save_broadcast(&self, b: &Broadcast) {
         self.keep("studio", json!(b));
+    }
+
+    pub fn profiles(&self) -> Profiles {
+        Profiles::read(&self.saved("studioProfiles"))
+    }
+    fn keep_profiles(&self, p: &Profiles) {
+        self.keep("studioProfiles", json!(p));
+    }
+    pub fn use_profile(&self, id: &str) {
+        let (mut all, now) = (self.profiles(), self.broadcast());
+        if let Some(settings) = all.switch(id, &now) {
+            // One with nothing saved starts from what there was.
+            let mut to = now;
+            to.update(&settings);
+            self.save_broadcast(&to);
+            self.keep_profiles(&all);
+        }
+    }
+    /// It is used from now on: with these settings, or anew.
+    pub fn add_profile(&self, name: &str, copy: bool) {
+        let mut all = self.profiles();
+        if all.list.len() >= MAX_PROFILES {
+            return;
+        }
+        let now = self.broadcast();
+        let settings = json!(if copy { now } else { Broadcast::new(&now.record_folder) });
+        let id = studio_core::studio::scenes::new_id("prf");
+        all.list.push(Profile { id: id.clone(), name: cut16(name.trim(), 80).into(), settings });
+        self.keep_profiles(&all);
+        self.use_profile(&id);
+    }
+    pub fn rename_profile(&self, id: &str, name: &str) {
+        let mut all = self.profiles();
+        if let Some(p) = all.list.iter_mut().find(|p| p.id == id) {
+            p.name = cut16(name.trim(), 80).into();
+            self.keep_profiles(&all);
+        }
+    }
+    /// The one in use stays.
+    pub fn remove_profile(&self, id: &str) {
+        let mut all = self.profiles();
+        all.list.retain(|p| p.id != id || p.id == all.current);
+        self.keep_profiles(&all);
+    }
+
+    pub async fn targets(&self) -> Targets {
+        targets(self.api()).await
+    }
+    /// False: something is wrong in it. It becomes where the stream goes.
+    pub fn add_stream_key(&self, platform: &str, label: &str, server: &str, key: &str) -> bool {
+        let mut all = self.saved("studioKeys").as_array().cloned().unwrap_or_default();
+        let Some(k) = StreamKey::new(&studio_core::random_hex(4), platform, label, server, key).filter(|_| all.len() < MAX_KEYS) else { return false };
+        let Some(sealed) = secret::seal(&k.key) else { return false };
+        all.push(json!({ "id": k.id, "platform": k.platform, "label": k.label, "server": k.server, "key": sealed.stored, "encrypted": sealed.encrypted }));
+        self.keep("studioKeys", all.into());
+        let mut b = self.broadcast();
+        b.target = format!("key:{}", k.id);
+        self.save_broadcast(&b);
+        true
+    }
+    pub fn remove_stream_key(&self, id: &str) {
+        let mut all = self.saved("studioKeys").as_array().cloned().unwrap_or_default();
+        all.retain(|k| k["id"] != id);
+        self.keep("studioKeys", all.into());
+        let mut b = self.broadcast();
+        if b.target == format!("key:{id}") {
+            b.target = MULTISTREAM.into();
+            self.save_broadcast(&b);
+        }
     }
 
     /// The docks: whether all of them are put away, and which ones are.
@@ -242,6 +396,23 @@ mod tests {
     use axum::{Json, Router, http::StatusCode};
     use studio_core::studio::scenes::{DefaultNames, HERE, default_collection};
     use tokio::sync::watch;
+
+    #[test]
+    fn a_profile_keeps_its_settings_while_another_is_used() {
+        let mut now = Broadcast::new("/v");
+        let mut all = Profiles::read(
+            &json!({ "current": "gone", "list": [{ "id": "main", "name": "" }, { "id": "prf-0123456789ab", "name": " Night ", "settings": { "bitrate": 3000 } }, { "id": "x" }] }),
+        );
+        assert_eq!((all.current.as_str(), all.list.len(), all.list[1].name.as_str()), ("main", 2, "Night"));
+        assert_eq!((all.switch("main", &now), all.switch("nobody", &now)), (None, None));
+        now.update(&all.switch("prf-0123456789ab", &now).unwrap());
+        assert_eq!((now.bitrate, all.list[0].settings["bitrate"].as_u64()), (3000, Some(6000)));
+        // As it is saved: those of the one in use aren't there twice.
+        let mut again = Profiles::read(&json!(all));
+        assert_eq!((&again, json!(all)["list"][1].get("settings")), (&all, None));
+        now.update(&again.switch("main", &now).unwrap());
+        assert_eq!(now.bitrate, 6000);
+    }
 
     #[test]
     fn keeps_the_collections() {

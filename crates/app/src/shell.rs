@@ -1,5 +1,6 @@
 //! The window: the title bar and, under it, the screen that is due.
 use crate::desk::Desk;
+use crate::desk::output::Rebound;
 use crate::hotkeys::{CLIP, Hotkeys, Problem};
 use crate::native;
 use crate::obs_card::ObsCard;
@@ -39,7 +40,7 @@ pub struct Shell {
     pub onboarding: Onboarding,
     pub settings: Settings,
     pub hotkeys: Hotkeys,
-    place: Place,
+    pub place: Place,
     session: Option<String>,
     panel: Rc<RefCell<Option<Panel>>>,
     /// It is being made.
@@ -48,7 +49,7 @@ pub struct Shell {
     /// A page of ours in the panel is recording a shortcut.
     capturing_in_page: bool,
     /// The broadcast editor, once it has been opened, and whether it is what shows.
-    desk: Option<Entity<Desk>>,
+    pub desk: Option<Entity<Desk>>,
     pub editing: bool,
     /// Closed to the tray.
     hidden: bool,
@@ -144,7 +145,7 @@ impl Shell {
         let (hotkeys, mut pressed) = Hotkeys::new();
         cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
             while let Some(id) = pressed.recv().await {
-                if this.update(cx, |s, _| s.on_hotkey(id)).is_err() {
+                if this.update(cx, |s, cx| s.on_hotkey(id, cx)).is_err() {
                     return;
                 }
             }
@@ -224,7 +225,7 @@ impl Shell {
         if self.state.view == View::Onboarding {
             self.onboarding_follow(cx);
         }
-        self.bind_hotkeys();
+        self.bind_hotkeys(cx);
         self.tray.show(self.tray_look());
         cx.notify();
     }
@@ -240,9 +241,9 @@ impl Shell {
                     // That page may be gone before it says it is done.
                     cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
                         cx.background_executor().timer(Duration::from_secs(20)).await;
-                        let _ = this.update(cx, |s, _| {
+                        let _ = this.update(cx, |s, cx| {
                             s.capturing_in_page = false;
-                            s.bind_hotkeys();
+                            s.bind_hotkeys(cx);
                         });
                     })
                     .detach();
@@ -278,17 +279,24 @@ impl Shell {
         cx.show_system_notification(SystemNotification { tag, title: note.title.into(), body: note.body.into(), actions: Vec::new() });
     }
 
-    pub fn bind_hotkeys(&mut self) {
-        self.hotkeys.apply(&self.state.prefs, self.settings.capturing.is_some() || self.capturing_in_page || self.state.user.is_none());
+    pub fn bind_hotkeys(&mut self, cx: &App) {
+        let editor = self.desk.as_ref().map(|d| d.read(cx).hotkeys()).unwrap_or_default();
+        self.hotkeys.apply(&self.state.prefs, editor, self.settings.capturing.is_some() || self.capturing_in_page || self.state.user.is_none());
         self.studio.set_clip_key(self.hotkeys.problems.get(CLIP).map(|p| if *p == Problem::InUse { "in_use" } else { "invalid" }));
     }
 
-    fn on_hotkey(&self, id: u32) {
+    fn on_hotkey(&self, id: u32, cx: &mut Context<Self>) {
         match self.hotkeys.action(id) {
+            // The editor's have what they are for in their name.
+            Some(action) if action.contains(':') => {
+                if let Some(desk) = &self.desk {
+                    desk.update(cx, |d, cx| d.run_hotkey(action, cx));
+                }
+            }
             Some(CLIP) => self.clip_now(),
             Some(action) => {
-                let studio = self.studio.clone();
-                tokio::spawn(async move { studio.control(action).await });
+                let (studio, action) = (self.studio.clone(), action.to_owned());
+                tokio::spawn(async move { studio.control(&action).await });
             }
             None => {}
         }
@@ -393,19 +401,22 @@ impl Shell {
             }
             Ask::Nav(Nav::SignIn, _) => self.studio.session_gone(),
             Ask::Nav(Nav::External, url) => cx.open_url(&url),
-            Ask::Nav(Nav::Link, url) => {
-                let studio = self.studio.clone();
-                self.work(async move { studio.browser_link(&url).await }, cx, |s, link, cx| match link {
-                    Some(url) => {
-                        s.linking = Some(std::time::Instant::now());
-                        cx.open_url(&url);
-                    }
-                    None if s.state.user.is_some() => s.studio.link_failed(),
-                    None => {}
-                });
-            }
+            Ask::Nav(Nav::Link, url) => self.link(url, cx),
             Ask::Nav(..) => {}
         }
+    }
+
+    /// An account is linked in the system's browser.
+    pub fn link(&mut self, url: String, cx: &mut Context<Self>) {
+        let studio = self.studio.clone();
+        self.work(async move { studio.browser_link(&url).await }, cx, |s, link, cx| match link {
+            Some(url) => {
+                s.linking = Some(std::time::Instant::now());
+                cx.open_url(&url);
+            }
+            None if s.state.user.is_some() => s.studio.link_failed(),
+            None => {}
+        });
     }
 
     /// Back from the browser: the page where the link would have ended in the app.
@@ -416,9 +427,10 @@ impl Shell {
             return;
         }
         let studio = self.studio.clone();
-        self.work(async move { studio.browser_link_result().await }, cx, |s, ended, _| {
+        self.work(async move { studio.browser_link_result().await }, cx, |s, ended, cx| {
             let Some(url) = ended else { return }; // not yet: asked again the next time
             s.linking = None;
+            s.look_at_studio(cx);
             let ours = classify(&url, s.place.trust) == Nav::Allow;
             s.web(|panel| if ours { panel.load(&url) } else { panel.reload() });
         });
@@ -500,6 +512,17 @@ impl Shell {
         });
     }
 
+    /// Closes and opens again: some things of the engine are only read when it starts.
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An AppImage's program is somewhere that goes away with it.
+        if let Some(image) = std::env::var_os("APPIMAGE") {
+            cx.set_restart_path(image.into());
+        }
+        cx.set_restart_arguments(std::env::args_os().skip(1).filter(|a| a == "--dev").collect());
+        cx.restart();
+        self.quit(window, cx);
+    }
+
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.studio.install_update(false); // what was downloaded and not installed yet
         self.save_window(window);
@@ -537,7 +560,15 @@ impl Render for Shell {
             let (studio, locale, web) = (self.studio.clone(), self.state.locale, self.place.clone());
             let desk = cx.new(|cx| Desk::new(studio, locale, web, window, cx));
             desk.update(cx, |d, cx| d.focus(window, cx));
+            cx.subscribe(&desk, |s, _, _: &Rebound, cx| s.bind_hotkeys(cx)).detach();
+            cx.observe(&desk, |s, _, cx| {
+                if s.settings.open {
+                    cx.notify();
+                }
+            })
+            .detach();
             self.desk = Some(desk);
+            self.bind_hotkeys(cx);
         }
         if let Some(desk) = &self.desk {
             desk.update(cx, |d, cx| d.show(editing && !self.hidden, self.state.locale, window, cx));
@@ -570,7 +601,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &PreviousField, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|s, _: &Escape, _, cx| {
                 if s.settings.capturing.take().is_some() {
-                    s.bind_hotkeys();
+                    s.bind_hotkeys(cx);
                 } else if s.menu.take().is_none() {
                     s.settings.open = false;
                 }

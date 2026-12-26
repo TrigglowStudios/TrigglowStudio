@@ -101,8 +101,12 @@ unsafe fn one(p: P, settings: P) -> Option<Property> {
 
 /// The devices a kind of capture can use: id and name.
 pub fn devices(kind: &str) -> Vec<(String, String)> {
-    let Some(props) = Owned::new(unsafe { obs_get_source_properties(c(kind).as_ptr()) }, obs_properties_destroy) else { return Vec::new() };
+    choices(unsafe { obs_get_source_properties(c(kind).as_ptr()) }, "device_id")
+}
+/// What can be chosen for one of them.
+pub(crate) fn choices(props: P, name: &str) -> Vec<(String, String)> {
+    let Some(props) = Owned::new(props, obs_properties_destroy) else { return Vec::new() };
     let all = read(&props, &data(&json!({})));
-    let list = all.into_iter().find(|p| p.name == "device_id").map(|p| p.items).unwrap_or_default();
+    let list = all.into_iter().find(|p| p.name == name).map(|p| p.items).unwrap_or_default();
     list.into_iter().filter_map(|(id, name)| Some((id.as_str()?.to_owned(), name))).collect()
 }
