@@ -1,0 +1,87 @@
+//! Trigglow Studio.
+#![allow(clippy::too_many_arguments)] // the pieces of a screen take what they show
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod field;
+mod hotkeys;
+mod obs_card;
+mod onboarding;
+mod settings;
+mod shell;
+mod signin;
+mod titlebar;
+mod ui;
+mod web;
+mod widgets;
+
+use gpui::*;
+use std::path::PathBuf;
+use studio_core::trust::Trust;
+use studio_services::app::{Options, Studio};
+
+/// The production site, or the develop one with `--dev`; development builds can also name any other.
+struct Site {
+    web: String,
+    api: String,
+    trust: Trust,
+    folder: &'static str,
+}
+
+fn site() -> Site {
+    let dev = std::env::args().any(|a| a == "--dev");
+    let (web, api, folder) = if dev {
+        ("https://dev.trigglow.com", "https://apidev.trigglow.com", "Trigglow Studio Dev")
+    } else {
+        ("https://trigglow.com", "https://api.trigglow.com", "Trigglow Studio")
+    };
+    let named = |name: &str, default: &str| std::env::var(name).ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| default.to_owned());
+    Site { web: named("TRIGGLOW_WEB_URL", web), api: named("TRIGGLOW_API_URL", api), trust: Trust { dev, localhost: cfg!(debug_assertions) }, folder }
+}
+
+fn config_dir() -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) { var("APPDATA") } else { var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config"))) }.unwrap_or_default()
+}
+
+/// What comes with the app: next to the program when installed, in the repository while developing.
+fn bundled(path: &str) -> PathBuf {
+    let installed = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(path))).filter(|p| p.exists());
+    installed.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(path))
+}
+
+fn main() {
+    let site = site();
+    if !site.trust.trusts(&site.web) || !site.trust.trusts(&site.api) {
+        eprintln!("[studio] not one of ours: {} {}", site.web, site.api);
+        std::process::exit(1);
+    }
+    // The page is a window inside ours, which only X11 allows (XWayland on a Wayland desktop).
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    let _inside = runtime.enter(); // so the window can start work there
+    let data_dir = config_dir().join(site.folder);
+    let ffmpeg = bundled(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+    let options = Options {
+        data_dir: data_dir.clone(),
+        assets: bundled("assets"),
+        ffmpeg: if ffmpeg.exists() { ffmpeg } else { "ffmpeg".into() },
+        api: site.api.clone(),
+        web: site.web.clone(),
+        trust: site.trust,
+        os_locale: sys_locale::get_locale(),
+    };
+    let (studio, events) = runtime.block_on(Studio::start(options));
+    let place = web::Place { web: site.web, api: site.api, trust: site.trust, data_dir: data_dir.join("web") };
+
+    gpui_platform::application().with_assets(ui::Assets).run(move |cx: &mut App| {
+        cx.set_app_identity("com.trigglow.desktop", "Trigglow Studio");
+        cx.text_system().add_fonts(ui::fonts()).expect("fonts");
+        field::bind(cx);
+        shell::bind(cx);
+        shell::open(studio, events, place, cx);
+        cx.activate(true);
+    });
+}

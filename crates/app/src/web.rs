@@ -1,0 +1,241 @@
+//! The panel: Trigglow's own web, in the system's web view, as a window inside ours. It is always drawn over what GPUI
+//! draws, so nothing of ours may need that space while it shows.
+use futures_util::StreamExt;
+use futures_util::stream::Stream;
+use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+use std::path::PathBuf;
+use studio_core::nav::{Nav, classify};
+use studio_core::trust::Trust;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use wry::cookie::{Cookie, SameSite};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+
+#[derive(Clone)]
+pub struct Place {
+    pub web: String,
+    pub api: String,
+    pub trust: Trust,
+    pub data_dir: PathBuf,
+}
+
+/// What the panel wants from the app.
+#[derive(Debug)]
+pub enum Ask {
+    /// It went to an address that isn't the panel's.
+    Nav(Nav, String),
+    /// It saved the profile: the language may be another.
+    Profile,
+}
+
+type Rect = (i32, i32, u32, u32);
+
+pub struct Panel {
+    view: WebView,
+    // Keeps the profile's folder open.
+    _context: WebContext,
+    place: Place,
+    at: Rect,
+    shown: bool,
+}
+
+struct Parent(RawWindowHandle);
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+/// The page moves without loading (its router) and saves the profile by itself; both are said from inside.
+const SCRIPT: &str = r#"(() => {
+  if (window !== top) return;
+  const say = (m) => window.ipc.postMessage(JSON.stringify(m));
+  for (const name of ['pushState', 'replaceState']) {
+    const real = history[name];
+    history[name] = function (...a) { const r = real.apply(this, a); say({ at: location.href }); return r; };
+  }
+  addEventListener('popstate', () => say({ at: location.href }));
+  const real = window.fetch;
+  window.fetch = async function (input, init) {
+    const res = await real.apply(this, arguments);
+    const method = (init && init.method) || (input && input.method) || 'GET';
+    if (res.ok && method.toUpperCase() === 'PATCH' && new URL(res.url).pathname === '/api/profile') say({ profile: true });
+    return res;
+  };
+})();"#;
+
+fn agent() -> String {
+    let own = concat!("TrigglowDesktop/", env!("CARGO_PKG_VERSION"));
+    if cfg!(windows) {
+        let version = wry::webview_version().unwrap_or_default();
+        let major = version.split('.').next().filter(|m| !m.is_empty()).unwrap_or("130");
+        format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0 {own}")
+    } else {
+        format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 {own}")
+    }
+}
+
+impl Panel {
+    /// Opens `path` with that session.
+    pub fn new(window: &gpui::Window, place: Place, session: &str, path: &str) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
+        let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?.as_raw();
+        let parent = Parent(sys::parent(handle)?);
+        let (asks, mut inbox) = unbounded_channel();
+        let mut context = WebContext::new(Some(place.data_dir.clone()));
+        let trust = place.trust;
+        let (said, popup) = (asks.clone(), asks.clone());
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_user_agent(agent())
+            .with_background_color((0x16, 0x13, 0x18, 0xff))
+            .with_devtools(cfg!(debug_assertions))
+            .with_initialization_script(SCRIPT)
+            .with_ipc_handler(move |req| {
+                let Ok(m) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
+                // Any page can talk here: only addresses, judged like any other, and a hint to read the profile again.
+                if m["profile"] == true {
+                    let _ = said.send(Ask::Profile);
+                } else if let Some(at) = m["at"].as_str() {
+                    let nav = classify(at, trust);
+                    if nav == Nav::SignIn {
+                        let _ = said.send(Ask::Nav(nav, at.to_owned()));
+                    }
+                }
+            })
+            // Never a window of its own: the browser has it.
+            .with_new_window_req_handler(move |url, _| {
+                let nav = match classify(&url, trust) {
+                    Nav::Link => Nav::Link,
+                    _ if url.starts_with("https://") || url.starts_with("http://") => Nav::External,
+                    _ => Nav::Ignore,
+                };
+                let _ = popup.send(Ask::Nav(nav, url));
+                NewWindowResponse::Deny
+            });
+        let view = sys::build(builder, &parent, trust, asks).map_err(|e| e.to_string())?;
+        let mut panel = Panel { view, _context: context, place, at: (0, 0, 0, 0), shown: true };
+        panel.set_session(Some(session));
+        panel.open(path);
+        Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
+    }
+
+    pub fn set_session(&mut self, token: Option<&str>) {
+        let Ok(api) = url::Url::parse(&self.place.api) else { return };
+        let value: String = url::form_urlencoded::byte_serialize(token.unwrap_or("").as_bytes()).collect();
+        let cookie = Cookie::build(("trigglow_session", value))
+            .domain(api.host_str().unwrap_or("").to_owned())
+            .path("/")
+            .http_only(true)
+            .secure(api.scheme() == "https")
+            .same_site(SameSite::Lax)
+            .max_age(wry::cookie::time::Duration::days(30))
+            .build();
+        let done = if token.is_some() { self.view.set_cookie(&cookie) } else { self.view.delete_cookie(&cookie) };
+        if let Err(e) = done {
+            eprintln!("[panel] session: {e}");
+        }
+    }
+
+    /// A page of the panel: `/app/clips`.
+    pub fn open(&self, path: &str) {
+        self.load(&format!("{}{path}", self.place.web));
+    }
+    pub fn load(&self, url: &str) {
+        let _ = self.view.load_url(url);
+    }
+    pub fn back(&self) {
+        let _ = self.view.go_back();
+    }
+    pub fn forward(&self) {
+        let _ = self.view.go_forward();
+    }
+    pub fn reload(&self) {
+        let _ = self.view.reload();
+    }
+
+    /// Under the element that keeps its place, in physical pixels.
+    pub fn place(&mut self, r: Rect) {
+        if self.at != r && r.2 > 0 && r.3 > 0 {
+            self.at = r;
+            let _ = self.view.set_bounds(wry::Rect { position: PhysicalPosition::new(r.0, r.1).into(), size: PhysicalSize::new(r.2, r.3).into() });
+        }
+    }
+    pub fn show(&mut self, on: bool) {
+        if std::mem::replace(&mut self.shown, on) != on {
+            let _ = self.view.set_visible(on);
+        }
+    }
+}
+
+/// Whether it may go there; if not, the app hears about it.
+fn allowed(url: &str, trust: Trust, asks: &UnboundedSender<Ask>) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let nav = classify(url, trust);
+    if nav != Nav::Allow {
+        let _ = asks.send(Ask::Nav(nav, url.to_owned()));
+    }
+    nav == Nav::Allow
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use super::*;
+    use gtk::glib::object::Cast;
+    use raw_window_handle::XlibWindowHandle;
+    use webkit2gtk::{NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, URIRequestExt, WebViewExt};
+    use wry::WebViewExtUnix;
+
+    /// The page needs GTK and an Xlib handle; GPUI gives an XCB one of the same window.
+    pub fn parent(h: RawWindowHandle) -> Result<RawWindowHandle, String> {
+        gtk::init().map_err(|e| e.to_string())?;
+        Ok(match h {
+            RawWindowHandle::Xcb(h) => RawWindowHandle::Xlib(XlibWindowHandle::new(h.window.get() as _)),
+            other => other,
+        })
+    }
+
+    pub fn build(builder: WebViewBuilder, parent: &Parent, trust: Trust, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
+        let view = builder.build_as_child(parent)?;
+        // Here every frame asks, and nothing says which one. A page the panel embeds loads by itself; what leaves the
+        // panel is a click.
+        view.webview().connect_decide_policy(move |_, decision, kind| {
+            if kind != PolicyDecisionType::NavigationAction {
+                return false;
+            }
+            let Some(action) = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else { return false };
+            let Some(url) = action.request().and_then(|r| r.uri()) else { return false };
+            let embedded = !action.clone().is_user_gesture() && classify(&url, trust) == Nav::External;
+            if !embedded && !allowed(&url, trust, &asks) {
+                decision.ignore();
+                return true;
+            }
+            false
+        });
+        Ok(view)
+    }
+
+    /// GTK has its own event loop: it is drained from ours.
+    pub fn pump() {
+        for _ in 0..50 {
+            if !gtk::events_pending() {
+                break;
+            }
+            gtk::main_iteration_do(false);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod sys {
+    use super::*;
+
+    pub fn parent(h: RawWindowHandle) -> Result<RawWindowHandle, String> {
+        Ok(h)
+    }
+    pub fn build(builder: WebViewBuilder, parent: &Parent, trust: Trust, asks: UnboundedSender<Ask>) -> wry::Result<WebView> {
+        builder.with_navigation_handler(move |url| allowed(&url, trust, &asks)).build_as_child(parent)
+    }
+}
+#[cfg(target_os = "linux")]
+pub use sys::pump;

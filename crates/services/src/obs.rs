@@ -206,6 +206,7 @@ struct Inner {
     status: watch::Sender<Status>,
     saved: broadcast::Sender<PathBuf>,
     wake: Notify,
+    restart: Notify,
     want_meters: AtomicBool,
     auto_replay: AtomicBool,
 }
@@ -222,6 +223,7 @@ impl ObsLink {
             status: watch::Sender::new(Status::default()),
             saved: broadcast::Sender::new(4),
             wake: Notify::new(),
+            restart: Notify::new(),
             want_meters: AtomicBool::new(false),
             auto_replay: AtomicBool::new(false),
         }));
@@ -236,6 +238,12 @@ impl ObsLink {
 
     /// Try again right now (the user just opened OBS or turned its server on).
     pub fn retry_now(&self) {
+        self.0.wake.notify_one();
+    }
+
+    /// Leaves this connection, if any, and connects where the settings say now.
+    pub fn reconnect(&self) {
+        self.0.restart.notify_waiters();
         self.0.wake.notify_one();
     }
 
@@ -262,7 +270,10 @@ impl ObsLink {
                     self.0.status.send_replace(Status { link: LinkState::Connected, ..Status::default() });
                     let link = self.clone();
                     tokio::spawn(async move { link.look_around().await });
-                    self.follow(events, &notices).await;
+                    tokio::select! {
+                        () = self.follow(events, &notices) => {}
+                        () = self.0.restart.notified() => {}
+                    }
                     *self.0.client.lock().unwrap() = None;
                     Status::default()
                 }

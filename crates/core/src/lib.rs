@@ -22,6 +22,7 @@ pub mod overlay_layout;
 pub mod pack_open;
 pub mod private_voice;
 pub mod text_sources;
+pub mod texts;
 pub mod trust;
 
 /// Length as the server and the web count it (UTF-16 units).

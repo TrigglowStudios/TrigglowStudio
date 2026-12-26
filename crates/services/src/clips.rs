@@ -173,6 +173,11 @@ impl Clips {
         self.0.progress.subscribe()
     }
 
+    /// Back to nothing, unless something else is going on by now.
+    pub fn settle(&self, seq: u64) {
+        self.0.progress.send_if_modified(|p| p.seq == seq && (*p = Progress { seq: seq + 1, ..Progress::default() }, true).1);
+    }
+
     fn show(&self, phase: Phase, title: &str) {
         self.0.progress.send_modify(|p| *p = Progress { phase, title: title.to_owned(), seq: p.seq + 1 });
     }

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod app;
 pub mod clips;
 pub mod games;
 pub mod highlights;
@@ -6,6 +7,7 @@ pub mod link;
 pub mod local_server;
 pub mod now_playing;
 pub mod obs;
+pub mod secret;
 pub mod signin;
 mod ws;
 

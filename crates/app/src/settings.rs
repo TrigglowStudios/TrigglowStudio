@@ -1,0 +1,630 @@
+//! The app's own settings, over the panel.
+use crate::field::{Field, FieldEvent};
+use crate::hotkeys::{self, CLIP, Problem};
+use crate::obs_card::Fix;
+use crate::shell::Shell;
+use crate::ui::*;
+use crate::widgets::*;
+use gpui::prelude::*;
+use gpui::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use studio_core::config::{ClipQuality, UploadMode, Visibility};
+use studio_core::game_highlights::default_highlights_dir;
+use studio_core::highlight::Sensitivity;
+use studio_core::obs_detect::LinkState;
+use studio_services::app::{CLIP_MIN_SECONDS, LengthStatus, State};
+use studio_services::clips::Phase;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Obs,
+    Clips,
+    Hotkeys,
+    General,
+}
+const TABS: [(Tab, &str); 4] = [(Tab::Obs, "settings.tab.obs"), (Tab::Clips, "settings.tab.clips"), (Tab::Hotkeys, "settings.tab.hotkeys"), (Tab::General, "settings.tab.general")];
+
+const ALERTS: [&str; 5] = ["skip", "toggle-mute", "toggle-pause", "clear", "repeat"];
+const MUSIC: [&str; 6] = ["music-skip", "music-toggle-pause", "music-volume-up", "music-volume-down", "music-clear", "music-toggle-requests"];
+
+pub struct Settings {
+    pub open: bool,
+    tab: Tab,
+    replay: Fix,
+    clip_asked: bool,
+    notified: bool,
+    /// The shortcut being pressed anew: an action, or the clip.
+    pub capturing: Option<&'static str>,
+    keys: FocusHandle,
+    /// The length while its handle is being dragged.
+    dragged: Option<u32>,
+    track: Rc<Cell<Bounds<Pixels>>>,
+    title: Entity<Field>,
+    announce: Entity<Field>,
+    games: Entity<Field>,
+}
+
+impl Settings {
+    pub fn new(state: &State, window: &mut Window, cx: &mut Context<Shell>) -> Settings {
+        let p = &state.prefs;
+        let mut field = |text: &str, max, save: fn(&mut Shell, String)| {
+            let field = cx.new(|cx| Field::new(text, max, window, cx));
+            cx.subscribe(&field, move |s, field, e, cx| {
+                if *e == FieldEvent::Done {
+                    save(s, field.read(cx).text().trim().to_owned());
+                }
+            })
+            .detach();
+            field
+        };
+        Settings {
+            title: field(&p.clip_title, 100, |s, text| s.studio.set_prefs(|p| p.clip_title = text)),
+            announce: field(&p.clip_announce_text, 200, |s, text| s.studio.set_prefs(|p| p.clip_announce_text = text)),
+            games: field(&p.game_highlights_dir, 500, |s, text| s.studio.set_prefs(|p| p.game_highlights_dir = text)),
+            open: false,
+            tab: Tab::default(),
+            replay: Fix::default(),
+            clip_asked: false,
+            notified: false,
+            capturing: None,
+            keys: cx.focus_handle(),
+            dragged: None,
+            track: Rc::default(),
+        }
+    }
+}
+
+fn length(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
+impl Shell {
+    pub fn settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (now, connected) = (self.settings.tab, self.obs_connected());
+        let chip = |color: Hsla, text: SharedString| {
+            div().flex().items_center().gap(px(6.)).px(px(11.)).py(px(4.)).rounded(px(6.)).border_1().border_color(line()).text_size(px(13.)).child(dot(color)).child(text)
+        };
+        let obs = match self.state.obs.link {
+            LinkState::Connected => (rgb(OK).into(), "settings.obs.connected"),
+            LinkState::Connecting => (mute().into(), "settings.obs.connecting"),
+            LinkState::Error => (rgb(DANGER).into(), "settings.obs.disconnected"),
+            LinkState::Disconnected => (mute().into(), "settings.obs.disconnected"),
+        };
+        let server = if self.state.online { (rgb(OK), "settings.server.on") } else { (rgb(DANGER), "settings.server.off") };
+        let tabs = TABS.map(|(tab, key)| {
+            div()
+                .id(key)
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .h(px(40.))
+                .px(px(18.))
+                .mb(px(-1.))
+                .border_b_2()
+                .border_color(if tab == now { rgb(ACCENT) } else { rgba(0) })
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if tab == now { rgb(TEXT) } else { mute() })
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .role(Role::Tab)
+                .aria_selected(tab == now)
+                .hover(|s| s.bg(rgba(0xffffff0a)).text_color(rgb(TEXT)))
+                .focus_visible(|s| s.bg(rgba(0xa18aff1f)))
+                .child(self.t(key))
+                .when(tab == Tab::Obs && !connected, |d| d.child(dot(rgb(DANGER))))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.settings.tab = tab;
+                    (s.menu, s.settings.capturing) = (None, None);
+                    cx.notify();
+                }))
+        });
+        let pane = match now {
+            Tab::Obs => self.settings_obs(cx),
+            Tab::Clips => self.settings_clips(window, cx),
+            Tab::Hotkeys => self.settings_hotkeys(cx),
+            Tab::General => self.settings_general(cx),
+        };
+        div().id("settings").size_full().overflow_y_scroll().child(
+            div()
+                .w_full()
+                .max_w(px(760.))
+                .mx_auto()
+                .px(px(24.))
+                .py(px(28.))
+                .child(div().mb(px(16.)).text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child(self.t("titlebar.settings")))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .mb(px(16.))
+                        .child(chip(obs.0, self.t(obs.1)))
+                        .child(chip(server.0.into(), self.t(server.1)))
+                        .child(div().flex_1())
+                        .child(hint(self.t_with("settings.version", &[("version", env!("CARGO_PKG_VERSION"))]))),
+                )
+                .child(div().flex().mb(px(20.)).border_b_1().border_color(line()).children(tabs))
+                .child(pane.flex().flex_col().gap(px(20.))),
+        )
+    }
+
+    fn settings_obs(&self, cx: &mut Context<Self>) -> Div {
+        let manual = self.obs.manual || self.state.target.manual;
+        let mode = |id: &'static str, text: &str, under: Option<&str>, on: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .px(px(14.))
+                .py(px(11.))
+                .rounded(px(10.))
+                .border_1()
+                .map(|b| if on { b.border_color(rgb(ACCENT)).bg(rgba(0xa18aff14)) } else { b.border_color(line()).hover(|s| s.border_color(rgba(0xffffff33))) })
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .role(Role::RadioButton)
+                .aria_selected(on)
+                .focus_visible(|s| s.border_color(rgb(ACCENT)))
+                .child(div().line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(self.t(text)))
+                .children(under.map(|k| hint(self.t(k)).mt(px(2.))))
+        };
+        div().child(
+            card()
+                .child(heading(self.t("settings.obs")))
+                .child(hint(self.t("settings.obsHint")).mb(px(14.)))
+                .child(self.obs_hint().mb(px(12.)))
+                .child(self.obs_fix("settings.retry", cx))
+                .child(label(self.t("settings.mode")).mt(px(20.)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .mb(px(14.))
+                        .child(mode("auto", "settings.obsAuto", Some("settings.obsAutoHint"), !manual).on_click(cx.listener(|s, _, _, cx| {
+                            s.obs.manual = false;
+                            s.studio.use_auto_obs();
+                            cx.notify();
+                        })))
+                        .child(mode("manual", "settings.obsManual", None, manual).on_click(cx.listener(|s, _, _, cx| {
+                            s.obs.manual = true;
+                            cx.notify();
+                        }))),
+                )
+                .when(manual, |d| d.child(self.obs_manual(cx).mb(px(14.))))
+                .child(self.switch("open-obs", self.t("settings.openObs"), Some(self.t("settings.openObsHint")), self.state.prefs.open_obs_on_launch, true, cx, |s, on, _| {
+                    s.studio.set_prefs(|p| p.open_obs_on_launch = on)
+                })),
+        )
+    }
+
+    // ---- Clips
+
+    fn choice(&self, id: &'static str, title: &str, options: &[&str], now: usize, under: Option<&str>, cx: &mut Context<Self>, pick: fn(&mut Shell, usize)) -> Div {
+        let select = Select { id, label: self.t(title), options: options.iter().map(|k| self.t(k)).collect(), now: Some(now), on: true, pill: false };
+        labelled(self.t(title), self.select(select, cx, move |s, i, _| pick(s, i))).children(under.map(|k| hint(self.t(k)).mt(px(6.))))
+    }
+
+    fn fix_replay(&mut self, restart: bool, cx: &mut Context<Self>) {
+        self.settings.replay.busy = true;
+        self.settings.clip_asked = false;
+        let studio = self.studio.clone();
+        self.work(async move { studio.fix_replay(restart).await }, cx, |s, answer, _| s.settings.replay.done(answer));
+        cx.notify();
+    }
+
+    fn settings_clips(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        const QUALITY: [ClipQuality; 3] = [ClipQuality::Source, ClipQuality::P1080, ClipQuality::P720];
+        const SEEN: [Visibility; 3] = [Visibility::Private, Visibility::Unlisted, Visibility::Public];
+        const AUTO: [Option<Sensitivity>; 4] = [None, Some(Sensitivity::Low), Some(Sensitivity::Medium), Some(Sensitivity::High)];
+        let (p, set) = (&self.state.prefs, &self.settings);
+        // Changed somewhere else; never what is being written.
+        for (field, text) in [(&set.title, &p.clip_title), (&set.announce, &p.clip_announce_text), (&set.games, &p.game_highlights_dir)] {
+            field.update(cx, |f, cx| f.show(text, window, cx));
+        }
+        set.announce.update(cx, |f, _| f.placeholder = self.t("clip.announce.placeholder"));
+        set.games.update(cx, |f, _| f.placeholder = default_highlights_dir().display().to_string().into());
+
+        let connected = self.obs_connected();
+        let replay = if connected { self.state.obs.replay_active } else { None };
+        let (color, key): (Hsla, _) = match replay {
+            Some(true) => (rgb(OK).into(), "clip.replay.on"),
+            Some(false) => (rgb(DANGER).into(), "clip.replay.off"),
+            None => (mute().into(), "clip.replay.unknown"),
+        };
+        let asking = set.replay.asking && replay == Some(false);
+        let busy = matches!(self.state.clip.phase, Phase::Saving | Phase::Compressing | Phase::Uploading);
+        let ready = connected && !busy;
+        let said = match set.replay.said {
+            Some(said) => Some(status(self.t(&format!("clip.fix.{said}")), set.replay.tone())),
+            None => set.clip_asked.then(|| status(self.t("clip.now.started"), Tone::Ok)),
+        };
+        let quality = QUALITY.iter().position(|q| *q == p.clip_quality).unwrap_or(0);
+        let seen = SEEN.iter().position(|v| *v == p.clip_visibility).unwrap_or(0);
+        let auto = AUTO.iter().position(|a| *a == p.auto_highlights).unwrap_or(0);
+        let qualities = Select {
+            id: "quality",
+            label: self.t("clip.quality"),
+            options: vec![self.t("clip.quality.source"), "1080p".into(), "720p".into()],
+            now: Some(quality),
+            on: true,
+            pill: false,
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(line())
+            .child(div().flex().child(self.choice(
+                "auto",
+                "clip.auto",
+                &["clip.auto.off", "clip.auto.low", "clip.auto.medium", "clip.auto.high"],
+                auto,
+                Some("clip.auto.hint"),
+                cx,
+                |s, i| s.studio.set_prefs(|p| p.auto_highlights = AUTO[i]),
+            )))
+            .child(div().child(self.switch("games", self.t("clip.game"), None, p.game_highlights, true, cx, |s, on, _| s.studio.set_prefs(|p| p.game_highlights = on))).when(
+                p.game_highlights,
+                |d| {
+                    set.games.update(cx, |f, _| f.set_label(self.t("clip.game")));
+                    d.child(set.games.clone()).child(hint(self.t("clip.game.hint")).mt(px(6.)))
+                },
+            ))
+            .child(div().flex().child(self.choice(
+                "upload",
+                "clip.uploadMode",
+                &["clip.uploadMode.now", "clip.uploadMode.afterStream"],
+                usize::from(p.clip_upload_mode == UploadMode::AfterStream),
+                Some("clip.uploadMode.hint"),
+                cx,
+                |s, i| s.studio.set_prefs(|p| p.clip_upload_mode = if i == 1 { UploadMode::AfterStream } else { UploadMode::Now }),
+            )))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(24.))
+                    .child(
+                        labelled(self.t("clip.quality"), self.select(qualities, cx, |s, i, _| s.studio.set_prefs(|p| p.clip_quality = QUALITY[i])))
+                            .child(hint(self.t("clip.quality.hint")).mt(px(6.))),
+                    )
+                    .child(self.choice("seen", "clip.visibility", &["clip.visibility.private", "clip.visibility.unlisted", "clip.visibility.public"], seen, None, cx, |s, i| {
+                        s.studio.set_prefs(|p| p.clip_visibility = SEEN[i])
+                    })),
+            )
+            .child(div().flex().child(named(self.t("clip.titleTpl"), &set.title, cx).child(hint(self.t("clip.titleTpl.hint")).mt(px(6.)))))
+            .child(div().child(self.switch("announce", self.t("clip.announce"), None, p.clip_announce, true, cx, |s, on, _| s.studio.set_prefs(|p| p.clip_announce = on))).when(
+                p.clip_announce,
+                |d| {
+                    set.announce.update(cx, |f, _| f.set_label(self.t("clip.announce")));
+                    d.child(set.announce.clone()).child(hint(self.t("clip.announce.hint")).mt(px(6.)))
+                },
+            ))
+            .child(
+                div().flex().gap(px(24.)).child(self.clip_length(cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(label(self.t("clip.hotkey")))
+                        .child(self.keycap(CLIP, Some(&p.clip_hotkey), cx).w_full())
+                        .children(self.key_problem(CLIP).map(|d| d.mt(px(6.)))),
+                ),
+            )
+            .when(asking, |d| d.child(self.ask_restart("replay", set.replay.busy, cx, |s, cx| s.fix_replay(true, cx), |s| s.settings.replay.asking = false)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(dot(color))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(mute()).child(self.t(key)))
+                    .when(replay == Some(false) && !asking, |d| {
+                        let on = !set.replay.busy;
+                        d.child(button("replay-on", on).child(self.t("clip.replay.fix")).when(on, |b| b.on_click(cx.listener(|s, _, _, cx| s.fix_replay(false, cx)))))
+                    })
+                    .child(primary("clip-now", ready).child(self.t("clip.now")).when(ready, |b| {
+                        b.on_click(cx.listener(|s, _, _, cx| {
+                            s.settings.replay.said = None;
+                            s.settings.clip_asked = true;
+                            s.clip_now();
+                            cx.notify();
+                        }))
+                    })),
+            )
+            .children(said);
+        div().child(
+            card()
+                .child(heading(self.t("clip.title")))
+                .child(hint(self.t("clip.hint")).mb(px(6.)))
+                .child(self.switch("clips", self.t("clip.enable"), None, p.clip_enabled, true, cx, |s, on, _| s.studio.set_prefs(|p| p.clip_enabled = on)))
+                .when(p.clip_enabled, |d| d.child(body)),
+        )
+    }
+
+    pub fn clip_now(&self) {
+        let studio = self.studio.clone();
+        tokio::spawn(async move { studio.clip(false).await });
+    }
+
+    fn set_length(&mut self, seconds: u32) {
+        let studio = self.studio.clone();
+        tokio::spawn(async move { studio.set_clip_seconds(seconds).await });
+    }
+
+    /// How long a clip is: a track to drag, in steps of five seconds.
+    fn clip_length(&self, cx: &mut Context<Self>) -> Div {
+        const STEP: u32 = 5;
+        let (l, set) = (&self.state.limits, &self.settings);
+        let (min, max) = (CLIP_MIN_SECONDS, l.max_seconds.max(CLIP_MIN_SECONDS));
+        let kept = self.state.prefs.clip_seconds.or(self.state.obs.replay_seconds).unwrap_or(30);
+        let shown = set.dragged.unwrap_or(kept).clamp(min, max);
+        let part = if max > min { (shown - min) as f32 / (max - min) as f32 } else { 1. };
+        let track = set.track.clone();
+        let at = move |x: Pixels| {
+            let b = track.get();
+            let part = ((x - b.left()) / b.size.width.max(px(1.))).clamp(0., 1.);
+            (min + ((max - min) as f32 * part / STEP as f32).round() as u32 * STEP).min(max)
+        };
+        let (at_down, at_move, measured) = (at.clone(), at, set.track.clone());
+        let free = l.plan.as_deref() != Some("plus");
+        let vars = [("max", length(max)), ("plusMax", length(l.plus_seconds))];
+        let vars = vars.each_ref().map(|(k, v)| (*k, v.as_str()));
+        let under = if kept > max {
+            "clip.len.over"
+        } else if free {
+            "clip.len.freeHint"
+        } else {
+            "clip.len.plusHint"
+        };
+        let went = self.state.length.map(|s| match s {
+            LengthStatus::Applied => ("clip.len.applied", Tone::Ok),
+            LengthStatus::Pending => ("clip.len.pending", Tone::Ok),
+            LengthStatus::Failed => ("clip.len.failed", Tone::Bad),
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().child(label(self.t("clip.length")).flex_1()).child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(length(shown))))
+            .child(
+                div()
+                    .id("length")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .h(px(28.))
+                    .mx(px(8.))
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .role(Role::Slider)
+                    .aria_label(self.t("clip.length"))
+                    .aria_numeric_value(shown as f64)
+                    .aria_min_numeric_value(min as f64)
+                    .aria_max_numeric_value(max as f64)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.settings.dragged = Some(at_down(e.position.x));
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                        let to = match e.keystroke.key.as_str() {
+                            "left" | "down" => shown.saturating_sub(STEP).max(min),
+                            "right" | "up" => (shown + STEP).min(max),
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        s.set_length(to);
+                    }))
+                    .child(canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(div().w_full().h(px(4.)).rounded_full().bg(rgb(RAISED)).child(div().h_full().w(relative(part)).rounded_full().bg(rgb(PRIMARY))))
+                    .child(div().absolute().left(relative(part)).ml(px(-8.)).size(px(16.)).rounded_full().bg(rgb(ACCENT)))
+                    .when(set.dragged.is_some(), |d| {
+                        // The mouse is followed anywhere in the window until it is let go.
+                        d.child(
+                            canvas(|_, _, _| {}, {
+                                let shell = cx.entity();
+                                move |_, _, window, _| {
+                                    let moving = shell.clone();
+                                    window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                                        let to = at_move(e.position.x);
+                                        moving.update(cx, |s, cx| {
+                                            s.settings.dragged = s.settings.dragged.map(|_| to);
+                                            cx.notify();
+                                        });
+                                    });
+                                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                                        shell.update(cx, |s, cx| {
+                                            if let Some(to) = s.settings.dragged.take() {
+                                                s.state.prefs.clip_seconds = Some(to); // until the state says it
+                                                s.set_length(to);
+                                                cx.notify();
+                                            }
+                                        });
+                                    });
+                                }
+                            })
+                            .absolute()
+                            .size_full(),
+                        )
+                    }),
+            )
+            .child(hint(self.t_with(under, &vars)))
+            .when(free, |d| {
+                d.child(div().flex().child(link("plus").px_0().min_h(px(28.)).text_size(px(13.)).child(self.t("clip.len.seePlus")).on_click(cx.listener(|s, _, _, cx| {
+                    s.open_page("/app/billing");
+                    cx.notify();
+                }))))
+            })
+            .children(went.map(|(key, tone)| status(self.t(key), tone)))
+    }
+
+    // ---- Shortcuts
+
+    fn keycap(&self, action: &'static str, now: Option<&String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let capturing = self.settings.capturing == Some(action);
+        let text = match now {
+            _ if capturing => self.t("clip.press"),
+            Some(keys) => hotkeys::pretty(keys).into(),
+            None => self.t("ctl.unset"),
+        };
+        button(ElementId::from(SharedString::from(format!("key-{action}"))), true)
+            .min_w(px(150.))
+            .when(capturing, |b| {
+                b.track_focus(&self.settings.keys)
+                    .border_color(rgb(ACCENT))
+                    .text_color(rgb(ACCENT))
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        s.settings.capturing = None;
+                        s.bind_hotkeys();
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let Some(keys) = hotkeys::accelerator(&e.keystroke) else { return }; // still pressing
+                        s.settings.capturing = None;
+                        s.set_hotkey(action, Some(keys));
+                        cx.notify();
+                    }))
+            })
+            .child(text)
+            .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
+                if s.settings.capturing.is_none() && (e.is_keyboard() || s.settings.capturing != Some(action)) {
+                    s.settings.capturing = Some(action);
+                    s.bind_hotkeys(); // the system would keep the ones there are for itself
+                    window.focus(&s.settings.keys, cx);
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn set_hotkey(&mut self, action: &'static str, keys: Option<String>) {
+        self.studio.set_prefs(|p| match keys {
+            Some(keys) if action == CLIP => p.clip_hotkey = keys,
+            keys => {
+                p.control_hotkeys.retain(|(a, _)| *a != action);
+                p.control_hotkeys.extend(keys.map(|k| (action, k)));
+            }
+        });
+        self.state = self.studio.state();
+        self.bind_hotkeys();
+    }
+
+    fn key_problem(&self, action: &str) -> Option<Stateful<Div>> {
+        let problem = self.hotkeys.problems.get(action).filter(|_| self.settings.capturing.is_none())?;
+        Some(status(self.t(if *problem == Problem::InUse { "clip.hk.in_use" } else { "clip.hk.invalid" }), Tone::Bad))
+    }
+
+    fn settings_hotkeys(&self, cx: &mut Context<Self>) -> Div {
+        let kept = &self.state.prefs.control_hotkeys;
+        let mut group = |title: &str, color: u32, actions: &[&'static str]| {
+            let rows: Vec<_> = actions
+                .iter()
+                .enumerate()
+                .map(|(n, action)| {
+                    let action = *action;
+                    let keys = kept.iter().find(|(a, _)| *a == action).map(|(_, k)| k);
+                    div()
+                        .py(px(9.))
+                        .when(n > 0, |d| d.border_t_1().border_color(line()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(div().flex_1().min_w_0().child(self.t(&format!("ctl.{action}"))))
+                                .child(self.keycap(action, keys, cx).min_h(px(36.)))
+                                .when(keys.is_some(), |d| {
+                                    d.child(link(SharedString::from(format!("remove-{action}"))).child(self.t("ctl.remove")).on_click(cx.listener(move |s, _, _, cx| {
+                                        s.set_hotkey(action, None);
+                                        cx.notify();
+                                    })))
+                                }),
+                        )
+                        .children(self.key_problem(action))
+                })
+                .collect();
+            div()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(14.))
+                        .pb(px(4.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(mute())
+                        .child(div().size(px(14.)).rounded(px(4.)).bg(rgb(color)))
+                        .child(self.t(title)),
+                )
+                .children(rows)
+        };
+        let (alerts, music) = (group("ctl.group.alerts", ACCENT, &ALERTS), group("ctl.group.music", 0xff8a5c, &MUSIC));
+        div().child(card().child(heading(self.t("ctl.title"))).child(hint(self.t("ctl.hint"))).child(alerts).child(music))
+    }
+
+    // ---- General
+
+    fn settings_general(&self, cx: &mut Context<Self>) -> Div {
+        let p = &self.state.prefs;
+        let languages = div().w(px(220.)).child(self.languages(cx));
+        div()
+            .child(
+                card()
+                    .child(heading(self.t("settings.app")))
+                    .child(div().flex().items_center().gap(px(16.)).py(px(10.)).child(div().flex_1().child(self.t("signin.lang"))).child(languages.w_auto()))
+                    .child(rule())
+                    .child(self.switch("tray", self.t("settings.closeToTray"), Some(self.t("settings.closeToTrayHint")), p.close_to_tray, true, cx, |s, on, _| {
+                        s.studio.set_prefs(|p| p.close_to_tray = on)
+                    })),
+            )
+            .child(card().child(heading(self.t("settings.games"))).child(self.switch(
+                "lol",
+                self.t("settings.lolDetect"),
+                Some(self.t("settings.lolDetectHint")),
+                p.lol_detect,
+                true,
+                cx,
+                |s, on, _| s.studio.set_prefs(|p| p.lol_detect = on),
+            )))
+            .child(
+                card()
+                    .child(heading(self.t("notif.title")))
+                    .child(hint(self.t("notif.hint")).mb(px(14.)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(button("test", true).child(self.t("notif.test")).on_click(cx.listener(|s, _, _, cx| {
+                                s.studio.test_notification();
+                                s.settings.notified = true;
+                                cx.notify();
+                            })))
+                            .child(link("which").child(self.t("notif.configure")).on_click(cx.listener(|s, _, _, cx| {
+                                s.open_page("/app/settings?tab=notifications");
+                                cx.notify();
+                            }))),
+                    )
+                    .when(self.settings.notified, |d| d.child(status(self.t("notif.sent"), Tone::Ok).mt(px(10.)))),
+            )
+            .child(card().child(heading(self.t("settings.setup"))).child(hint(self.t("settings.setupHint")).mb(px(14.))).child(div().flex().child(
+                button("again", true).child(self.t("settings.rerunSetup")).on_click(cx.listener(|s, _, _, _| {
+                    s.settings.open = false;
+                    s.studio.restart_onboarding();
+                })),
+            )))
+    }
+}
