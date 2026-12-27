@@ -4,6 +4,7 @@
 //! is written in our pages, where the browser lets no other site read it.
 use std::path::PathBuf;
 use std::sync::Arc;
+use studio_core::trust::origins_of;
 use studio_services::app::Studio;
 use wry::RequestAsyncResponder;
 use wry::http::{Request, Response};
@@ -68,7 +69,7 @@ impl Frames {
     }
 
     fn with_bridge(&self, html: &str) -> String {
-        let bridge = format!(r#"<script src="bridge.js" data-key="{}" data-panel="{}"></script>"#, self.key, self.panel);
+        let bridge = format!(r#"<script src="bridge.js" data-key="{}" data-panel="{}"></script>"#, self.key, origins_of(&self.panel).join(" "));
         html.replacen("default-src 'none';", "default-src 'none'; connect-src 'self';", 1).replacen("<script", &format!("{bridge}\n  <script"), 1)
     }
 

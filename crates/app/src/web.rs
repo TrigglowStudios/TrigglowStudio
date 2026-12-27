@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use studio_core::nav::{Nav, classify};
-use studio_core::trust::{Trust, dock_kind_of};
+use studio_core::trust::{Trust, dock_kind_of, origins_of};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use wry::cookie::{Cookie, SameSite};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -53,7 +53,7 @@ impl Rule {
         let web = url.starts_with("https://") || url.starts_with("http://");
         match self {
             Rule::Panel(trust) => classify(url, *trust),
-            Rule::Dock(site) if url.strip_prefix(site.as_str()).is_some_and(|path| path.starts_with('/')) && dock_kind_of(url).is_some() => Nav::Allow,
+            Rule::Dock(site) if dock_kind_of(url).is_some() && origins_of(site).iter().any(|o| url.strip_prefix(o).is_some_and(|path| path.starts_with('/'))) => Nav::Allow,
             Rule::Anywhere if web => Nav::Allow,
             _ if web => Nav::External,
             _ => Nav::Ignore,
@@ -549,3 +549,20 @@ mod sys {
 }
 #[cfg(target_os = "linux")]
 pub use sys::pump;
+
+#[cfg(test)]
+mod tests {
+    use super::{Nav, Rule};
+
+    #[test]
+    fn a_dock_stays_where_production_sends_it() {
+        let production = Rule::Dock("https://trigglow.com".into());
+        for ok in ["https://trigglow.com/dock/chat?studio=1&lang=es", "https://www.trigglow.com/dock/activity?studio=1&lang=es"] {
+            assert!(production.judge(ok) == Nav::Allow, "{ok}");
+        }
+        for out in ["https://www.trigglow.com/app", "https://www.trigglow.com.evil.io/dock/chat", "https://dev.trigglow.com/dock/chat"] {
+            assert!(production.judge(out) == Nav::External, "{out}");
+        }
+        assert!(Rule::Dock("https://dev.trigglow.com".into()).judge("https://www.trigglow.com/dock/chat") == Nav::External);
+    }
+}

@@ -57,6 +57,12 @@ impl Trust {
     }
 }
 
+/// Where the site at that origin is seen: production sends `trigglow.com` to `www.trigglow.com`.
+pub fn origins_of(web: &str) -> Vec<&str> {
+    const PRODUCTION: [&str; 2] = ["https://trigglow.com", "https://www.trigglow.com"];
+    if PRODUCTION.contains(&web) { PRODUCTION.to_vec() } else { vec![web] }
+}
+
 fn dock_kind(u: &Url) -> Option<DockKind> {
     match u.path() {
         "/dock/activity" => Some(DockKind::Activity),

@@ -4,7 +4,7 @@
   const { key, panel } = document.currentScript.dataset;
   const around = [...location.ancestorOrigins];
   // Framed by the panel, and by nothing else: never by a page inside it.
-  if (!around.length || around.some((origin) => origin !== panel)) return;
+  if (!around.length || around.some((origin) => !panel.split(' ').includes(origin))) return;
   const ask = async (op, arg = null) => {
     const res = await fetch(`/ask?${new URLSearchParams({ key, op, arg: JSON.stringify(arg) })}`);
     if (!res.ok) throw new Error(await res.text());

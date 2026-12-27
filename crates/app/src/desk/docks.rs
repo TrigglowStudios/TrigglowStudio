@@ -175,9 +175,12 @@ impl Desk {
         match self.docks.pages.get_mut(key) {
             Some(Page::Ready(p)) => {
                 let k = window.scale_factor();
-                let n = |v: Pixels| (f32::from(v) * k).round();
+                let n = |v: Pixels| f32::from(v) * k;
+                // Never over the lines around it.
+                let (x, y) = (n(b.left()).ceil() as i32, n(b.top()).ceil() as i32);
+                let (right, bottom) = (n(b.right()).floor() as i32, n(b.bottom()).floor() as i32);
                 p.show(true);
-                p.place((n(b.origin.x) as i32, n(b.origin.y) as i32, n(b.size.width) as u32, n(b.size.height) as u32));
+                p.place((x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32));
             }
             Some(_) => {}
             None => {
