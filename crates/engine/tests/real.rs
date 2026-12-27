@@ -235,3 +235,50 @@ fn goes_out_later() {
     assert_eq!((v.state, v.note), (DelayState::Off, Some(DelayNote::Stopped("studio.delayCollection"))));
     assert_eq!(now(&engine), [false; 3]);
 }
+
+/// Streams, records and keeps the replays for `TRIGGLOW_TEST_MINUTES`, with the streamer going from a scene to another:
+/// nothing stops, and it doesn't take more and more memory.
+#[test]
+#[ignore]
+fn lasts() {
+    let (Ok(minutes), Ok(server)) = (std::env::var("TRIGGLOW_TEST_MINUTES"), std::env::var("TRIGGLOW_TEST_RTMP")) else { return };
+    let end = Instant::now() + Duration::from_secs(60 * minutes.parse::<u64>().unwrap());
+    let folder = std::env::temp_dir().join(format!("trigglow-lasts-{}", std::process::id()));
+    let dir = PathBuf::from(std::env::var("TRIGGLOW_OBS_DIR").unwrap_or_default());
+    let canvas = Size::new(1280., 720.);
+    let mut settings = Broadcast::new(&folder.join("rec").to_string_lossy());
+    settings.update(&json!({ "output": "1280x720", "fps": 30, "bitrate": 1500, "encoder": "obs_x264", "transition": "fade" }));
+    let mut engine = Engine::start(&Start { dir: &dir, data: &folder.join("data"), locale: "es-ES", canvas }, &settings).unwrap();
+    let scene = |name: &str| Scene { id: new_id("scn"), name: name.into(), items: Vec::new(), folders: Vec::new(), transition: None };
+    let mut e = Editor::new(Collection::new(canvas, "One".into(), Vec::new(), vec![scene("One"), scene("Two")], Hotkeys::new()), HERE);
+    for (name, colour) in [("One", 0xff00_00ff_u32), ("Two", 0xff00_ff00)] {
+        e.select_scene(name);
+        e.add_source("color_source_v3", &format!("Of {name}"));
+        e.set_settings(&format!("Of {name}"), None, json!({ "color": colour, "width": 1280, "height": 720 }).as_object().unwrap().clone());
+    }
+    engine.show(&mut e);
+    engine.start_stream(&server, "key").unwrap();
+    engine.start_recording().unwrap();
+    engine.start_replay(30).unwrap();
+    let (mut memory, mut turn) = (Vec::new(), 0);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_secs(5));
+        turn += 1;
+        e.select_scene(if turn % 2 == 0 { "One" } else { "Two" });
+        engine.show(&mut e);
+        for signal in engine.signals() {
+            println!("{signal:?}");
+            assert!(!matches!(signal.1, What::Stopped(_)), "{signal:?}");
+        }
+        if turn % 12 == 0 {
+            let stats = engine.stats();
+            println!("{} min: {stats:?}", turn / 12);
+            memory.push(stats.memory);
+        }
+    }
+    // The first minutes fill the replays.
+    let (early, late) = (memory[memory.len() / 4], memory[memory.len() - 1]);
+    assert!(late < early + early / 10, "from {early} to {late}");
+    drop(engine);
+    std::fs::remove_dir_all(folder).unwrap();
+}
