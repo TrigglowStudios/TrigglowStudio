@@ -43,6 +43,14 @@ Start-Process "$here\Trigglow.exe" -Wait
 Copy-Item "$env:RUNNER_TEMP\main.js" $main
 Write-Host "it kept its things in $(Get-Content $env:SAID)"
 
+function Try-Icon($name) {
+  Start-Process "$here\Trigglow.exe"; Start-Sleep 12; Shot $name
+  Get-Process Trigglow -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
+}
+Try-Icon 'icon-old'
+Start-Process $old '--updated', '/S' -Wait
+Try-Icon 'icon-old-again'
+
 # As the updater runs it, with the old one open.
 $running = Start-Process "$here\Trigglow.exe" '--hidden' -PassThru
 Start-Sleep 8
@@ -86,6 +94,8 @@ Check 'it still opens with Windows, once' (@($starts).Count -eq 1)
 
 Stop-Process $app
 Start-Sleep 2
+Start-Process $new.FullName '--updated', '/S' -Wait
+Try-Icon 'icon-new-again'
 Start-Process "$here\Uninstall Trigglow.exe" '/S' -Wait
 Start-Sleep 5
 Check 'uninstalled, the program is gone' (-not (Test-Path "$here\Trigglow.exe"))
