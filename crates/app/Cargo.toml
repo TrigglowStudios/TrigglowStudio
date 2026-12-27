@@ -1,7 +1,7 @@
 # The app: its window (GPUI), the panel inside it (the web, in the system's web view) and the tray.
 [package]
 name = "trigglow-studio"
-version = "2.0.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

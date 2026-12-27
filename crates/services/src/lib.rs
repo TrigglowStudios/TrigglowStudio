@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod broadcast;
 pub mod clips;
 pub mod frames;
+pub mod from_electron;
 pub mod games;
 pub mod highlights;
 pub mod imports;

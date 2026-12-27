@@ -7,13 +7,22 @@ mod sys {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const NAME: &str = "Trigglow Studio";
 
+    /// The entries that open this program: the app had another name for its own, before.
+    fn ours() -> Vec<String> {
+        let (Ok(key), Ok(exe)) = (CURRENT_USER.open(RUN), std::env::current_exe()) else { return Vec::new() };
+        let exe = exe.to_string_lossy().to_lowercase();
+        let Ok(values) = key.values() else { return Vec::new() };
+        values.filter(|(name, v)| name == NAME || String::try_from(v.clone()).is_ok_and(|run| run.to_lowercase().contains(&exe))).map(|v| v.0).collect()
+    }
     pub fn on() -> bool {
-        CURRENT_USER.open(RUN).is_ok_and(|k| k.get_string(NAME).is_ok())
+        !ours().is_empty()
     }
     pub fn set(on: bool) -> Result<(), String> {
         let key = CURRENT_USER.create(RUN).map_err(|e| e.to_string())?;
+        for name in ours() {
+            key.remove_value(name).map_err(|e| e.to_string())?;
+        }
         if !on {
-            let _ = key.remove_value(NAME); // it may not be there
             return Ok(());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;

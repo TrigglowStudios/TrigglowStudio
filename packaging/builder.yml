@@ -1,0 +1,56 @@
+# The installers of the Rust version, and what the updater reads (latest*.yml). They are made by the same tool as those
+# of the Electron one, with the same appId, folder and names: it updates to this one as to any other version.
+# scripts/package.mjs builds the program, puts it together and passes it here already made.
+appId: com.trigglow.desktop
+productName: Trigglow
+copyright: Copyright © Trigglow Studios
+electronVersion: 44.9.3 # asked for, not used
+directories:
+  output: release
+npmRebuild: false
+# No spaces: GitHub changes them in the names of a release's files, and the updater wouldn't find them.
+artifactName: Trigglow-${version}-${os}-${arch}.${ext}
+publish:
+  provider: generic
+  url: https://api.trigglow.com/api/desktop/update
+
+fileAssociations:
+  - ext: overlaytrigglow
+    name: TrigglowPack
+    description: Trigglow overlay pack
+    mimeType: application/x-trigglow-pack
+    role: Viewer
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: assets/icon.ico
+nsis:
+  oneClick: true # no questions and no administrator: for this user, and it updates without being seen
+  perMachine: false
+  include: installer.nsh # %LOCALAPPDATA%\Trigglow
+  shortcutName: Trigglow Studio
+  deleteAppDataOnUninstall: false
+
+linux:
+  executableName: trigglow
+  target: [AppImage, deb, rpm, pacman, tar.gz]
+  category: AudioVideo
+  icon: assets/icon.png
+  maintainer: Trigglow <support@trigglow.com>
+  synopsis: The Trigglow app, next to OBS or with its own broadcasting editor
+  desktop:
+    entry:
+      Name: Trigglow Studio
+      StartupWMClass: com.trigglow.desktop
+# The panel is the system's WebKitGTK, and the editor the system's OBS.
+deb:
+  depends: [libwebkit2gtk-4.1-0, libxkbcommon-x11-0, libxdo3, libayatana-appindicator3-1, libvulkan1, xdg-utils]
+  recommends: [obs-studio, ffmpeg, playerctl]
+rpm:
+  depends: [webkit2gtk4.1, libxkbcommon-x11, libxdo, vulkan-loader, xdg-utils]
+  fpm: ['--rpm-tag', 'Recommends: obs-studio', '--rpm-tag', 'Recommends: playerctl']
+pacman:
+  depends: [webkit2gtk-4.1, libxkbcommon-x11, xdotool, vulkan-icd-loader, xdg-utils]
+  fpm: ['--pacman-optional-depends', 'obs-studio: the broadcasting editor', '--pacman-optional-depends', 'playerctl: now playing for the music overlay']

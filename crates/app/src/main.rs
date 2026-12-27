@@ -26,6 +26,7 @@ use studio_core::pack_open::pack_files;
 use studio_core::trust::Trust;
 use studio_services::app::{Options, Studio};
 use studio_services::autostart::{autostarts, set_autostart};
+use studio_services::from_electron;
 use studio_services::instance::only_one;
 use studio_services::updater::HowInstalled;
 
@@ -35,17 +36,20 @@ struct Site {
     api: String,
     trust: Trust,
     folder: &'static str,
+    /// Where the Electron app kept its things.
+    old: &'static str,
 }
 
 fn site() -> Site {
-    let dev = std::env::args().any(|a| a == "--dev");
-    let (web, api, folder) = if dev {
-        ("https://dev.trigglow.com", "https://apidev.trigglow.com", "Trigglow Studio Dev")
+    // Said when opening it, or for good, with a file next to the program.
+    let dev = std::env::args().any(|a| a == "--dev") || std::env::current_exe().is_ok_and(|exe| exe.with_file_name("dev").is_file());
+    let (web, api, folder, old) = if dev {
+        ("https://dev.trigglow.com", "https://apidev.trigglow.com", "Trigglow Studio Dev", "@trigglow/desktop-dev")
     } else {
-        ("https://trigglow.com", "https://api.trigglow.com", "Trigglow Studio")
+        ("https://trigglow.com", "https://api.trigglow.com", "Trigglow Studio", "@trigglow/desktop")
     };
     let named = |name: &str, default: &str| std::env::var(name).ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| default.to_owned());
-    Site { web: named("TRIGGLOW_WEB_URL", web), api: named("TRIGGLOW_API_URL", api), trust: Trust { dev, localhost: cfg!(debug_assertions) }, folder }
+    Site { web: named("TRIGGLOW_WEB_URL", web), api: named("TRIGGLOW_API_URL", api), trust: Trust { dev, localhost: cfg!(debug_assertions) }, folder, old }
 }
 
 fn config_dir() -> PathBuf {
@@ -80,6 +84,8 @@ fn main() {
     if cfg!(target_os = "linux") && autostarts() {
         set_autostart(true); // an update gives the AppImage another name
     }
+    let host = site.api.rsplit("//").next().unwrap_or_default();
+    from_electron::take_over(&config_dir().join(site.old), &data_dir, host);
     let ffmpeg = bundled(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
     let options = Options {
         data_dir: data_dir.clone(),

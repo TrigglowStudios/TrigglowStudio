@@ -41,6 +41,9 @@ mod sys {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use sys::unprotect;
+
 /// None if the system refuses.
 pub fn seal(text: &str) -> Option<Secret> {
     let stored = format!("{}{}", sys::TAG, STANDARD.encode(sys::protect(text.as_bytes())?));
