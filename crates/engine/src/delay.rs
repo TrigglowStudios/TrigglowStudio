@@ -3,6 +3,7 @@
 //! through a scene of the plugin's; another scene goes out without delay.
 use crate::*;
 
+pub(crate) const CORE: &str = "obs-trigglow-dynamic-delay-core";
 const CONTROLLER: &str = "trigglow_delay_controller";
 /// The badge of each second, one under another (scripts/draw-delay-badges.mjs).
 const BADGES: &[u8] = include_bytes!("../assets/delay-badges.png");
@@ -207,6 +208,21 @@ impl Engine {
             return None;
         }
         Owned::new(unsafe { obs_get_source_by_name(c(said("status_wrapper_scene")).as_ptr()) }, obs_source_release)
+    }
+}
+
+/// Its core keeps two of its scenes until OBS unloads it, which is after OBS has freed them all: it is told before. It
+/// does nothing the second time.
+pub(crate) fn let_go() {
+    unsafe {
+        let module = obs_get_module(c(CORE).as_ptr());
+        if module.is_null() {
+            return;
+        }
+        let unload = os_dlsym(obs_get_module_lib(module), c("obs_module_unload").as_ptr());
+        if !unload.is_null() {
+            std::mem::transmute::<P, unsafe extern "C" fn()>(unload)();
+        }
     }
 }
 

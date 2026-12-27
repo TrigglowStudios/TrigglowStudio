@@ -29,7 +29,10 @@ pub const LANGUAGES: [(Locale, &str); 16] = [
 ];
 
 impl Shell {
-    pub fn signin(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn signin(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // In a small window the languages would be over the card.
+        let size = window.viewport_size();
+        let above = if size.width < px(1420.) && size.height < px(860.) { 80. } else { 32. };
         div()
             .id("signin")
             .relative()
@@ -42,7 +45,8 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .px(px(24.))
-                    .py(px(32.))
+                    .pt(px(above))
+                    .pb(px(32.))
                     .child(div().flex().items_center().justify_center().gap(px(56.)).w_full().max_w(px(980.)).child(self.hero()).child(self.signin_card(cx))),
             )
             .child(div().absolute().top(px(20.)).right(px(24.)).child(self.languages(cx)))

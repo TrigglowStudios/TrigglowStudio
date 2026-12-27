@@ -66,6 +66,9 @@ $app = Start-Process "$here\Trigglow.exe" -PassThru -RedirectStandardError shots
 Start-Sleep 15
 Shot 'updated'
 Check 'it opens' (-not $app.HasExited)
+# The taskbar may remember the icon of when the program wasn't there.
+Stop-Process -Name explorer; Start-Sleep 12
+Shot 'updated-later'
 Get-Content shots/updated.log -Tail 30
 $data = "$env:APPDATA\Trigglow Studio"
 function Open($sealed) {

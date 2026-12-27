@@ -314,6 +314,9 @@ engine! {
     fn os_cpu_usage_info_start() -> P;
     fn os_cpu_usage_info_query(i: P) -> f64;
     fn os_cpu_usage_info_destroy(i: P);
+    fn obs_get_module(name: S) -> P;
+    fn obs_get_module_lib(module: P) -> P;
+    fn os_dlsym(library: P, name: S) -> P;
     fn os_get_proc_resident_size() -> u64;
     fn os_get_free_disk_space(dir: S) -> u64;
 

@@ -56,7 +56,7 @@ const MODULES: &[&str] = &[
     "obs-transitions",
     "obs-outputs",
     "rtmp-services",
-    "obs-trigglow-dynamic-delay-core",
+    delay::CORE,
 ];
 #[cfg(not(windows))]
 const MODULES: &[&str] = &[
@@ -75,7 +75,7 @@ const MODULES: &[&str] = &[
     "obs-transitions",
     "obs-outputs",
     "rtmp-services",
-    "obs-trigglow-dynamic-delay-core",
+    delay::CORE,
 ];
 
 /// The loudest it was since last asked, in dB (-∞: silence).
@@ -674,6 +674,7 @@ impl Drop for Engine {
         self.outputs.clear();
         self.scenes.clear();
         self.sources.clear();
+        delay::let_go();
         unsafe { obs_shutdown() };
     }
 }

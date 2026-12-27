@@ -620,7 +620,7 @@ impl Render for Shell {
         }
         let screen = match self.state.view {
             View::Loading => div().into_any_element(),
-            View::SignIn => self.signin(cx).into_any_element(),
+            View::SignIn => self.signin(window, cx).into_any_element(),
             View::Onboarding => self.onboarding(window, cx).into_any_element(),
             View::Panel if self.settings.open => self.settings(window, cx).into_any_element(),
             View::Panel if editing => div().size_full().children(self.desk.clone()).into_any_element(),
