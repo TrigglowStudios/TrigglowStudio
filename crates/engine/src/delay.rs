@@ -211,9 +211,14 @@ impl Engine {
     }
 }
 
-/// Its core keeps two of its scenes until OBS unloads it, which is after OBS has freed them all: it is told before. It
-/// does nothing the second time.
+/// The plugin leaves scenes of its own, with its filters, and OBS closes the plugins before it frees the scenes: they go
+/// first. The plugin does nothing the second time it is told.
 pub(crate) fn let_go() {
+    unsafe extern "C" fn keep(all: P, scene: P) -> bool {
+        let all = unsafe { &mut *all.cast::<Vec<Owned>>() };
+        all.extend(Owned::new(unsafe { obs_source_get_ref(scene) }, obs_source_release));
+        true
+    }
     unsafe {
         let module = obs_get_module(c(CORE).as_ptr());
         if module.is_null() {
@@ -223,6 +228,9 @@ pub(crate) fn let_go() {
         if !unload.is_null() {
             std::mem::transmute::<P, unsafe extern "C" fn()>(unload)();
         }
+        let mut left: Vec<Owned> = Vec::new();
+        obs_enum_scenes(keep, (&raw mut left).cast());
+        left.iter().for_each(|scene| obs_source_remove(scene.get()));
     }
 }
 
