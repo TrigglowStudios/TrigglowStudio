@@ -112,6 +112,15 @@ static LIB: OnceLock<Library> = OnceLock::new();
 /// `dir`: an OBS as its Windows build comes (`bin/64bit`, `data`, `obs-plugins`). Elsewhere it is the system's.
 pub fn load(dir: &Path) -> Result<(), String> {
     if LIB.get().is_none() {
+        // Its plugins and its helpers, which are next to our program, find the libraries they share.
+        #[cfg(windows)]
+        {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let all = [dir.join("bin/64bit")].into_iter().chain(std::env::split_paths(&path));
+            if let Ok(all) = std::env::join_paths(all) {
+                unsafe { std::env::set_var("PATH", all) };
+            }
+        }
         let name = if cfg!(windows) { dir.join("bin/64bit/obs.dll") } else { "libobs.so.0".into() };
         let lib = unsafe { Library::new(&name) }.or_else(|e| unsafe { Library::new(if cfg!(windows) { "obs.dll" } else { "libobs.so" }) }.map_err(|_| e));
         let _ = LIB.set(lib.map_err(|e| e.to_string())?);
@@ -188,6 +197,9 @@ engine! {
     fn obs_source_dec_showing(s: P);
     fn obs_source_video_render(s: P);
     fn obs_set_output_source(ch: u32, s: P);
+    fn obs_get_output_source(ch: u32) -> P;
+    fn obs_get_source_by_name(name: S) -> P;
+    fn obs_source_get_name(s: P) -> S;
 
     fn obs_scene_create(name: S) -> P;
     fn obs_scene_release(scene: P);
@@ -206,6 +218,7 @@ engine! {
     fn obs_sceneitem_set_order_position(i: P, at: i32);
 
     fn obs_transition_set(t: P, s: P);
+    fn obs_transition_get_active_source(t: P) -> P;
     fn obs_transition_start(t: P, mode: i32, ms: u32, to: P) -> bool;
 
     fn obs_volmeter_create(t: i32) -> P;

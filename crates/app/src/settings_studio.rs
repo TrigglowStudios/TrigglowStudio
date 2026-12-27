@@ -140,7 +140,8 @@ impl Shell {
         let restart = f.desk.read(f.cx).to_restart();
         let cards = [self.audio_card(&mut f), self.video_card(&mut f)];
         let [audio, video] = cards;
-        let (stream, record, transition, advanced) = (self.encoder_card(&mut f), record_card(&mut f), transition_card(&mut f), self.advanced_card(&mut f));
+        let (stream, record, transition, advanced, delay) =
+            (self.encoder_card(&mut f), record_card(&mut f), transition_card(&mut f), self.advanced_card(&mut f), delay_card(&mut f));
         let again = |of: bool, id: &'static str, text: &str, cx: &mut Context<Self>| {
             let busy = desk.read(cx).busy();
             of.then(|| {
@@ -154,7 +155,19 @@ impl Shell {
             (video.children(again(restart.0, "again-canvas", "studio.canvas.restart", cx)), audio.children(again(restart.1, "again-sound", "studio.audioRestart", cx)));
         let (import, profiles, target, keys, shortcuts) =
             (self.import_card(window, cx), self.profiles_card(window, cx), self.target_card(window, cx), self.keys_card(window, cx), self.shortcut_cards(cx));
-        div().child(import).child(profiles).child(target).child(keys).child(stream).child(video).child(audio).child(record).child(transition).child(advanced).children(shortcuts)
+        div()
+            .child(import)
+            .child(profiles)
+            .child(target)
+            .child(keys)
+            .child(stream)
+            .child(video)
+            .child(audio)
+            .child(record)
+            .child(transition)
+            .child(advanced)
+            .child(delay)
+            .children(shortcuts)
     }
 
     fn profiles_card(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -602,6 +615,31 @@ fn record_card(f: &mut Form) -> Div {
         .child(part(t(f, "studio.recTracks")))
         .child(div().flex().gap(px(18.)).children(keeps))
         .child(hint(t(f, "studio.recTracksHint")))
+}
+
+/// Trigglow Dynamic Delay.
+fn delay_card(f: &mut Form) -> Div {
+    let desk = f.desk.read(f.cx);
+    let (there, scenes) = (desk.has_delay(), desk.collection().scenes.iter().map(|s| (s.id.clone(), SharedString::from(s.name.clone()))).collect::<Vec<_>>());
+    let none = |f: &Form, key: &str| [(String::new(), f.t(key))].into_iter().chain(scenes.clone());
+    let quality = f.pick("dynDelayQuality", "studio.dd.quality", DELAY_QUALITIES.map(|h| (h, format!("{h}p").into())));
+    let numbers = two().child(f.number("dynDelaySeconds", "studio.dd.seconds")).child(quality);
+    let first = none(f, "studio.dd.liveNone");
+    let live = f.pick("dynDelayLive", "studio.dd.live", first);
+    let first = none(f, "studio.dd.loadingNone");
+    let loading = f.pick("dynDelayLoading", "studio.dd.loading", first);
+    let corners = [0, 1, 2, 3].map(|c| (c, f.t(&format!("studio.dd.corner{c}"))));
+    let corner = f.pick_if(f.is("dynDelayBadge", true), "dynDelayCorner", "studio.dd.corner", corners);
+    card()
+        .child(heading(f.t("studio.dd.title")))
+        .child(hint(f.t("studio.dd.desc")))
+        .when(!there, |c| c.child(callout(f.t("studio.dd.missing"), Tone::Plain).mt(px(12.))))
+        .child(numbers)
+        .child(hint(f.t("studio.dd.qualityHint")).mt(px(4.)))
+        .child(live.mt(px(12.)))
+        .child(hint(f.t("studio.dd.liveHint")).mt(px(4.)))
+        .child(loading.mt(px(12.)))
+        .child(two().items_end().child(f.tick("dynDelayBadge", "studio.dd.badge")).child(corner))
 }
 
 fn transition_card(f: &mut Form) -> Div {

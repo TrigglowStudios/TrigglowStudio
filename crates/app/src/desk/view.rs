@@ -510,6 +510,13 @@ impl Desk {
                             .child(t("studio.sm.mode"))
                             .on_click(cx.listener(move |d, _, _, cx| d.edit(cx, |e| e.set_studio_mode(!studio_mode)))),
                     )
+                    .children(self.delay_words().map(|(words, on)| {
+                        btn("delay", true)
+                            .when(on, |b| b.bg(rgba(0xa18aff29)).border_color(rgba(0xa18aff8c)).text_color(rgb(0xe6deff)))
+                            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                            .child(words)
+                            .on_click(cx.listener(|d, _, _, cx| d.toggle_delay(cx)))
+                    }))
                     .map(|a| {
                         if self.recording {
                             a.child(btn_danger("rec").child(dot(false)).child(t("studio.recordStop")).on_click(cx.listener(|d, _, _, _| d.record(false))))

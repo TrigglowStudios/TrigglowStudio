@@ -307,6 +307,7 @@ impl Engine {
         if self.active(Out::Stream) {
             return Err("already_live".into());
         }
+        self.delay_makes_room();
         self.outputs.stream = None;
         let video = self.stream_encoder()?;
         let s = &self.settings;
@@ -362,6 +363,7 @@ impl Engine {
         if self.active(Out::Record) {
             return Ok(());
         }
+        self.delay_makes_room();
         self.outputs.record = None;
         let s = self.settings.clone();
         std::fs::create_dir_all(&s.record_folder).map_err(|e| e.to_string())?;
@@ -402,6 +404,7 @@ impl Engine {
         if self.active(Out::Replay) {
             return Ok(());
         }
+        self.delay_makes_room();
         self.outputs.replay = None;
         let s = self.settings.clone();
         std::fs::create_dir_all(&s.record_folder).map_err(|e| e.to_string())?;

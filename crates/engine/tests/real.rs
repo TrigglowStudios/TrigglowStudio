@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use studio_core::studio::editor::{Arrange, Editor, Move, Rect};
 use studio_core::studio::scenes::{Collection, HERE, Hotkeys, Scene, Size, new_id};
 use studio_core::studio::settings::Broadcast;
-use studio_engine::{Engine, Out, Signal, Start, What};
+use studio_engine::{DelayNote, DelayState, Engine, Out, Signal, Start, What};
 
 fn wait(e: &Engine, seconds: u64, all: &mut Vec<Signal>, until: impl Fn(&Signal) -> bool) -> Signal {
     let start = Instant::now();
@@ -146,4 +146,92 @@ fn shows_records_and_streams() {
     wait(&engine, 20, &mut all, |s| matches!(s, Signal(Out::Stream, What::Stopped(Err(_)))));
     drop(engine);
     println!("done");
+}
+
+/// Also needs the plugin's core among the engine's plugins (`<TRIGGLOW_OBS_DIR>/obs-plugins/64bit`), and to be alone:
+/// `cargo test -p studio-engine goes_out_later -- --ignored`.
+#[test]
+#[ignore]
+fn goes_out_later() {
+    let shots = PathBuf::from(std::env::var("TRIGGLOW_TEST_SHOTS").unwrap_or_else(|_| std::env::temp_dir().join("trigglow-delay").to_string_lossy().into_owned()));
+    std::fs::create_dir_all(&shots).unwrap();
+    let dir = PathBuf::from(std::env::var("TRIGGLOW_OBS_DIR").unwrap_or_default());
+    let canvas = Size::new(1280., 720.);
+    let mut settings = Broadcast::new(&shots.join("rec").to_string_lossy());
+    settings.update(&json!({ "output": "1280x720", "fps": 30, "encoder": "obs_x264", "transition": "cut", "dynDelaySeconds": 3 }));
+    let mut engine = Engine::start(&Start { dir: &dir, data: &shots.join("data"), locale: "es-ES", canvas }, &settings).unwrap();
+    assert!(engine.has_delay());
+    assert_eq!(engine.set_delay(true), Err("delay_live_scene"), "nobody has said which one");
+
+    let scene = |name: &str| Scene { id: new_id("scn"), name: name.into(), items: Vec::new(), folders: Vec::new(), transition: None };
+    let (live, wait, other) = (scene("Live"), scene("Wait"), scene("Other"));
+    settings.update(&json!({ "dynDelayLive": live.id, "dynDelayLoading": wait.id }));
+    assert!(engine.set_settings(&settings));
+    let ids = [live.id.clone(), wait.id.clone(), other.id.clone()];
+    let mut e = Editor::new(Collection::new(canvas, "Live".into(), Vec::new(), vec![live, wait, other], Hotkeys::new()), HERE);
+    let paint = |e: &mut Editor, name: &str, colour: u32| e.set_settings(name, None, json!({ "color": colour, "width": 1280, "height": 720 }).as_object().unwrap().clone());
+    for (scene, colour) in [("Other", 0xff00_00ff_u32), ("Wait", 0xffff_0000), ("Live", 0xff00_ff00)] {
+        e.select_scene(scene);
+        e.add_source("color_source_v3", &format!("Of {scene}"));
+        paint(&mut e, &format!("Of {scene}"), colour);
+        engine.show(&mut e);
+    }
+    // Red, green, blue, in the middle of what goes out.
+    let now = |engine: &Engine| {
+        std::thread::sleep(Duration::from_millis(400));
+        let p = engine.picture(1280).unwrap();
+        let i = (360 * p.width as usize + 640) * 4;
+        [p.bgra[i + 2] > 128, p.bgra[i + 1] > 128, p.bgra[i] > 128]
+    };
+    const RED: [bool; 3] = [true, false, false];
+    const GREEN: [bool; 3] = [false, true, false];
+    const BLUE: [bool; 3] = [false, false, true];
+    assert_eq!(now(&engine), GREEN);
+
+    let v = engine.set_delay(true).unwrap();
+    assert_eq!((v.state, v.behind), (DelayState::Filling(3), 3));
+    assert_eq!(now(&engine), BLUE, "the other scene, while it fills");
+    let start = Instant::now();
+    while engine.delay().unwrap().state != DelayState::On {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(now(&engine), GREEN);
+    engine.screenshot(&shots.join("delay.png")).unwrap();
+    // What changes is seen three seconds later.
+    paint(&mut e, "Of Live", 0xff00_ffff);
+    engine.show(&mut e);
+    assert_eq!(now(&engine), GREEN);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(now(&engine), [true, true, false]);
+    // Another scene goes out as it is, and that one late again; also with another transition.
+    e.select_scene("Other");
+    engine.show(&mut e);
+    assert_eq!(now(&engine), RED);
+    settings.update(&json!({ "transition": "fade" }));
+    engine.set_settings(&settings);
+    e.select_scene("Live");
+    paint(&mut e, "Of Live", 0xff00_ff00);
+    engine.show(&mut e);
+    assert_eq!(now(&engine), [true, true, false], "still as it was");
+    engine.start_recording().unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!((now(&engine), engine.delay().unwrap().state), (GREEN, DelayState::On));
+    engine.stop(Out::Record);
+
+    let v = engine.set_delay(false).unwrap();
+    println!("{v:?}");
+    assert_eq!((v.state, v.back_to.as_ref()), (DelayState::Off, Some(&ids[0])));
+    paint(&mut e, "Of Live", 0xff00_00ff);
+    engine.show(&mut e);
+    assert_eq!(now(&engine), RED, "right away");
+
+    // Other scenes take the place of these while it is on.
+    engine.set_delay(true).unwrap();
+    engine.end_delay();
+    let mut e = Editor::new(Collection::new(canvas, "New".into(), Vec::new(), vec![scene("New")], Hotkeys::new()), HERE);
+    engine.show(&mut e);
+    let v = engine.delay().unwrap();
+    assert_eq!((v.state, v.note), (DelayState::Off, Some(DelayNote::Stopped("studio.delayCollection"))));
+    assert_eq!(now(&engine), [false; 3]);
 }

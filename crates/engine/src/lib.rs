@@ -1,11 +1,13 @@
 //! The broadcast engine: OBS's libobs inside the app. It is told what there should be ([`Engine::show`]) and changes
 //! only what is different. All of it is called from one thread; what the engine says from its own arrives as [`Signal`]s.
+mod delay;
 mod ffi;
 mod output;
 mod preview;
 mod properties;
 mod trial;
 
+pub use delay::{DelayNote, DelayState, DelayView};
 use ffi::*;
 pub use ffi::{Target, is_there};
 pub use output::{Out, Signal, What};
@@ -54,6 +56,7 @@ const MODULES: &[&str] = &[
     "obs-transitions",
     "obs-outputs",
     "rtmp-services",
+    "obs-trigglow-dynamic-delay-core",
 ];
 #[cfg(not(windows))]
 const MODULES: &[&str] = &[
@@ -72,6 +75,7 @@ const MODULES: &[&str] = &[
     "obs-transitions",
     "obs-outputs",
     "rtmp-services",
+    "obs-trigglow-dynamic-delay-core",
 ];
 
 /// The loudest it was since last asked, in dB (-∞: silence).
@@ -178,6 +182,7 @@ pub struct Engine {
     on_air: Option<String>,
     transition: Option<(&'static str, Owned)>,
     outputs: output::Outputs,
+    delay: Option<delay::Delay>,
     /// The outputs and the picture are still made with settings from before.
     behind: bool,
     signals: Receiver<Signal>,
@@ -230,6 +235,7 @@ impl Engine {
             on_air: None,
             transition: None,
             outputs: Default::default(),
+            delay: None,
             behind: false,
             signals,
             signal,
@@ -246,6 +252,7 @@ impl Engine {
         engine.set_monitoring();
         engine.load_modules(how.dir);
         engine.kinds = list(obs_enum_input_types).collect();
+        engine.delay = delay::Delay::new(&engine, how.data);
         Ok(engine)
     }
 
@@ -254,8 +261,9 @@ impl Engine {
             let (bin, data) = if cfg!(windows) {
                 (dir.join(format!("obs-plugins/64bit/{name}.dll")), dir.join(format!("data/obs-plugins/{name}")))
             } else {
-                let libs = ["/usr/lib/x86_64-linux-gnu/obs-plugins", "/usr/lib/obs-plugins", "/usr/lib64/obs-plugins"];
-                let bin = libs.iter().map(|d| Path::new(d).join(format!("{name}.so"))).find(|p| p.exists());
+                let ours = dir.join("obs-plugins/64bit");
+                let libs = ["/usr/lib/x86_64-linux-gnu/obs-plugins", "/usr/lib/obs-plugins", "/usr/lib64/obs-plugins"].map(Path::new);
+                let bin = [&*ours].into_iter().chain(libs).map(|d| d.join(format!("{name}.so"))).find(|p| p.exists());
                 (bin.unwrap_or_default(), format!("/usr/share/obs/obs-plugins/{name}").into())
             };
             if !bin.exists() {
@@ -329,6 +337,12 @@ impl Engine {
             hotkey_stream: String::new(),
             hotkey_record: String::new(),
             hotkey_delay: String::new(),
+            dyn_delay_seconds: 0,
+            dyn_delay_quality: 0,
+            dyn_delay_live: String::new(),
+            dyn_delay_loading: String::new(),
+            dyn_delay_badge: false,
+            dyn_delay_corner: 0,
             target: String::new(),
             custom_docks: Vec::new(),
             monitoring_device: String::new(),
@@ -499,15 +513,18 @@ impl Engine {
     fn put_on_air(&mut self, e: &Editor) {
         let scene = e.on_air();
         let to = self.scenes[&scene.id].source();
-        let (kind, ms) = scene.transition.map_or((self.settings.transition, self.settings.transition_ms), |t| (t.kind, t.ms));
         let changes = self.on_air.as_ref() != Some(&scene.id);
+        let late = changes.then(|| self.delayed(&scene.id)).flatten();
+        let (kind, ms) = scene.transition.map_or((self.settings.transition, self.settings.transition_ms), |t| (t.kind, t.ms));
         if self.transition.as_ref().is_none_or(|t| changes && t.0 != kind) {
-            self.set_transition(kind, to, changes);
+            self.set_transition(kind, to);
         }
         let transition = self.transition.as_ref().expect("just made").1.get();
         if changes {
             unsafe {
-                if kind == "cut" || self.on_air.is_none() {
+                if let Some(late) = late {
+                    obs_transition_set(transition, late.get());
+                } else if kind == "cut" || self.on_air.is_none() {
                     obs_transition_set(transition, to);
                 } else {
                     obs_transition_start(transition, 0, ms, to);
@@ -516,7 +533,7 @@ impl Engine {
             self.on_air = Some(scene.id.clone());
         }
     }
-    fn set_transition(&mut self, kind: &'static str, to: P, changes: bool) {
+    fn set_transition(&mut self, kind: &'static str, to: P) {
         let s = &self.settings;
         let (id, settings) = match kind {
             "stinger" if s.stinger_file.is_empty() => ("fade_transition".into(), json!({})),
@@ -527,8 +544,7 @@ impl Engine {
         let new = Owned::new(make(&id), obs_source_release).or_else(|| Owned::new(make("cut_transition"), obs_source_release)).expect("a transition");
         unsafe {
             // It starts from what was on.
-            let now = self.on_air.as_ref().filter(|_| changes).and_then(|id| self.scenes.get(id)).map_or(to, LiveScene::source);
-            obs_transition_set(new.get(), now);
+            obs_transition_set(new.get(), delay::shown().map_or(to, |p| p.get()));
             obs_set_output_source(0, new.get());
         }
         self.transition = Some((kind, new));
@@ -652,6 +668,7 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.outputs.stop_all();
+        self.delay = None;
         unsafe { (0..7).for_each(|channel| obs_set_output_source(channel, null_mut())) };
         self.transition = None;
         self.outputs.clear();

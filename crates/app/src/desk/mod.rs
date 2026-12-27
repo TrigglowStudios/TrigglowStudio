@@ -1,6 +1,7 @@
 //! The broadcast editor: the engine, the scenes and what the streamer does to them. It lives on while another screen
 //! shows, so the stream does too.
 pub mod advise;
+mod delay;
 mod dialog;
 mod docks;
 pub mod form;
@@ -107,6 +108,8 @@ pub struct Desk {
     /// Asking where to stream.
     starting: bool,
     pub advice: advise::Advice,
+    /// None: nobody has asked how it goes.
+    delay: Option<studio_engine::DelayView>,
     /// What to tell, and whether it is bad news.
     message: (SharedString, bool),
     menus: Menus,
@@ -209,6 +212,7 @@ impl Desk {
             recording: false,
             starting: false,
             advice: Default::default(),
+            delay: None,
             message: Default::default(),
             menus: Menus::default(),
             copied_transform: None,
@@ -306,6 +310,7 @@ impl Desk {
             self.stats = engine.stats();
             self.live = engine.active(Out::Stream);
             self.recording = engine.active(Out::Record);
+            self.check_delay(cx);
         }
         signals.into_iter().for_each(|s| self.on_signal(s));
         self.serve(second, cx);
@@ -456,6 +461,9 @@ impl Desk {
         old.map(|c| self.replace(c, cx)).is_some()
     }
     fn replace(&mut self, new: Collection, cx: &mut Context<Self>) {
+        if let Some(engine) = &mut self.engine {
+            engine.end_delay();
+        }
         self.editor = Editor::new(rescale_collection(new, self.editor.collection.canvas), HERE);
         self.mouse = Mouse::default();
         self.seat.forget();
@@ -469,7 +477,8 @@ impl Desk {
     /// Each one at what it has to show.
     fn point(&mut self) {
         let Some(engine) = &self.engine else { return };
-        let shows = if self.editor.program.is_some() { Shows::Only(self.editor.scene().id.clone()) } else { Shows::Program };
+        // While there is a delay, what goes out isn't what is being edited.
+        let shows = if self.editor.program.is_some() || self.delay_on() { Shows::Only(self.editor.scene().id.clone()) } else { Shows::Program };
         if let Some(d) = &mut self.screens[PREVIEW].display {
             engine.point(d, shows);
         }

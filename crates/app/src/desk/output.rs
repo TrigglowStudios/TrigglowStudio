@@ -10,7 +10,7 @@ impl EventEmitter<Rebound> for Desk {}
 
 /// Among the shortcuts' actions, those of the broadcast's settings: this and the setting's name.
 pub const OUTPUT: &str = "output:";
-pub const OUTPUT_KEYS: [(&str, &str); 2] = [("output:hotkeyStream", "studio.hkStream"), ("output:hotkeyRecord", "studio.hkRecord")];
+pub const OUTPUT_KEYS: [(&str, &str); 3] = [("output:hotkeyStream", "studio.hkStream"), ("output:hotkeyRecord", "studio.hkRecord"), ("output:hotkeyDelay", "studio.hkDelay")];
 
 /// What can be chosen on this computer. Asking takes a moment: not for every redraw.
 #[derive(Default)]
@@ -71,7 +71,7 @@ impl Desk {
         }
         self.seat.replay_failed = false;
         self.later = self.engine.as_mut().is_some_and(|e| !e.set_settings(to));
-        let keys = |b: &Broadcast| (b.hotkey_stream.clone(), b.hotkey_record.clone());
+        let keys = |b: &Broadcast| (b.hotkey_stream.clone(), b.hotkey_record.clone(), b.hotkey_delay.clone());
         if keys(&from) != keys(to) {
             cx.emit(Rebound);
         }
@@ -93,7 +93,7 @@ impl Desk {
 
     /// Those pressed once: what each one is for, and its keys.
     pub fn hotkeys(&self) -> Vec<(String, String)> {
-        let output = [&self.settings.hotkey_stream, &self.settings.hotkey_record];
+        let output = [&self.settings.hotkey_stream, &self.settings.hotkey_record, &self.settings.hotkey_delay];
         let output = OUTPUT_KEYS.iter().zip(output).filter(|(_, keys)| !keys.is_empty()).map(|((action, _), keys)| (action.to_string(), keys.clone()));
         let pressed = |(key, _): &(&String, &String)| self.editor.hotkey_target(key).is_some_and(|t| !matches!(t, HotkeyTarget::Hold(..)));
         output.chain(self.editor.collection.hotkeys.iter().filter(pressed).map(|(k, v)| (k.clone(), v.clone()))).collect()
@@ -102,6 +102,7 @@ impl Desk {
         let keys = match action {
             "output:hotkeyStream" => &self.settings.hotkey_stream,
             "output:hotkeyRecord" => &self.settings.hotkey_record,
+            "output:hotkeyDelay" => &self.settings.hotkey_delay,
             _ => self.editor.collection.hotkeys.get(action)?,
         };
         Some(keys.clone()).filter(|k| !k.is_empty())
@@ -122,6 +123,7 @@ impl Desk {
             "output:hotkeyStream" if self.live => self.stop_stream(),
             "output:hotkeyStream" => self.go_live(cx),
             "output:hotkeyRecord" => self.record(!self.recording),
+            "output:hotkeyDelay" => self.toggle_delay(cx),
             _ => match self.editor.hotkey_target(action) {
                 Some(HotkeyTarget::Scene(name)) => {
                     self.edit(cx, |e| e.select_scene(&name));
