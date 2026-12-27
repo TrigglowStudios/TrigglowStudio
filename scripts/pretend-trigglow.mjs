@@ -59,7 +59,7 @@ http
     else console.log(req.method, url.pathname, known ? '(session)' : '');
     if (url.pathname === '/auth/plugin/start') return (polls = 0), json({ deviceCode: 'd', verificationUrl: `${SITE}/link?code=AB` });
     if (url.pathname === '/auth/plugin/poll') return json(++polls > 1 ? { status: 'approved', token: 'tok' } : { status: 'pending' });
-    if (url.pathname === '/auth/me') return known ? json({ displayName: 'Ana', overlayId: 'ov1', studioAllowed: !process.env.NO_STUDIO }) : json({}, 401);
+    if (url.pathname === '/auth/me') return known ? json({ displayName: 'Ana', overlayId: 'ov1', studioAllowed: !process.env.NO_STUDIO, role: process.env.ADMIN ? 'admin' : 'streamer' }) : json({}, 401);
     if (url.pathname === '/api/profile') return known ? json({ locale: null }) : json({}, 401);
     if (url.pathname === '/api/multistream') return json({ ingestUrl: 'rtmp://localhost/live', streamKey: 'k', destinations: [{ id: '0b8f5a52-6a3f-4a07-9d8e-2f4a3c1b9e77', platform: 'kick', label: 'mine', enabled: true, connected: true }] });
     if (url.pathname === '/api/studio/accounts') return json({ accounts: [{ platform: 'youtube', label: 'My channel', ready: true }, { platform: 'twitch', label: 'me', ready: false }] });

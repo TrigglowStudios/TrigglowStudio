@@ -141,6 +141,8 @@ pub struct State {
     pub view: View,
     pub reachable: bool,
     pub user: Option<String>,
+    /// One of Trigglow's own: they can go to the develop servers.
+    pub admin: bool,
     pub sign_in: SignIn,
     pub locale: Locale,
     pub online: bool,
@@ -197,6 +199,7 @@ struct Mutable {
     view: View,
     reachable: bool,
     user: Option<String>,
+    admin: bool,
     overlay_id: Option<String>,
     /// None: not known yet.
     account_locale: Option<Option<Locale>>,
@@ -280,6 +283,7 @@ impl Studio {
             view: View::Loading,
             reachable: true,
             user: None,
+            admin: false,
             overlay_id: None,
             account_locale: None,
             run: 0,
@@ -378,6 +382,7 @@ impl Studio {
             view: m.view,
             reachable: m.reachable,
             user: m.user.clone(),
+            admin: m.admin,
             sign_in: m.sign_in.clone(),
             locale,
             online: self.0.link.is_online(),
@@ -668,6 +673,7 @@ impl Studio {
             display_name: Option<String>,
             overlay_id: Option<String>,
             studio_allowed: bool,
+            role: Option<String>,
         }
         if !self.0.api.signed_in() {
             return Who::Nobody;
@@ -682,6 +688,7 @@ impl Studio {
             let mut m = self.m();
             m.user = Some(me.display_name.unwrap_or_default());
             m.overlay_id = me.overlay_id;
+            m.admin = me.role.as_deref() == Some("admin");
             m.config.prefs.studio_access != me.studio_allowed
         };
         if access {

@@ -9,6 +9,7 @@ mod import_card;
 mod native;
 mod obs_card;
 mod onboarding;
+mod server_pick;
 mod settings;
 mod settings_studio;
 mod shell;
@@ -40,9 +41,14 @@ struct Site {
     old: &'static str,
 }
 
+/// Said when opening it, or for good: with a file next to the program, or chosen in the settings.
+fn on_dev() -> bool {
+    let beside = || std::env::current_exe().is_ok_and(|exe| exe.with_file_name("dev").is_file());
+    std::env::args().any(|a| a == "--dev") || beside() || server_pick::picked_dev()
+}
+
 fn site() -> Site {
-    // Said when opening it, or for good, with a file next to the program.
-    let dev = std::env::args().any(|a| a == "--dev") || std::env::current_exe().is_ok_and(|exe| exe.with_file_name("dev").is_file());
+    let dev = on_dev();
     let (web, api, folder, old) = if dev {
         ("https://dev.trigglow.com", "https://apidev.trigglow.com", "Trigglow Studio Dev", "@trigglow/desktop-dev")
     } else {

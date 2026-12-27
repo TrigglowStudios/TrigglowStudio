@@ -250,6 +250,7 @@ impl Shell {
             })
             .map(|d| if waiting { d.child(self.waiting(cx)) } else { d.child(self.idle(small, cx)) })
             .child(div().w_full().mt(px(16.)).pt(px(12.)).border_t_1().border_color(rgba(0xffffff0d)).child(small(concat!("Trigglow Studio v", env!("CARGO_PKG_VERSION")).into())))
+            .children(self.back_to_production(cx))
     }
 
     fn idle(&self, small: impl Fn(SharedString) -> Div, cx: &mut Context<Self>) -> Div {

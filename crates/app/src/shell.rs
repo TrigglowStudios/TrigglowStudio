@@ -570,11 +570,14 @@ impl Shell {
 
     /// Closes and opens again: some things of the engine are only read when it starts.
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restart_with(std::env::args_os().skip(1).filter(|a| a == "--dev").collect(), window, cx);
+    }
+    pub fn restart_with(&mut self, args: Vec<std::ffi::OsString>, window: &mut Window, cx: &mut Context<Self>) {
         // An AppImage's program is somewhere that goes away with it.
         if let Some(image) = std::env::var_os("APPIMAGE") {
             cx.set_restart_path(image.into());
         }
-        cx.set_restart_arguments(std::env::args_os().skip(1).filter(|a| a == "--dev").collect());
+        cx.set_restart_arguments(args);
         cx.restart();
         self.quit(window, cx);
     }

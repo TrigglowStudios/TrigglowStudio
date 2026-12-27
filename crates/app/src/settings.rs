@@ -757,6 +757,7 @@ impl Shell {
                     )
                     .when(self.settings.notified, |d| d.child(status(self.t("notif.sent"), Tone::Ok).mt(px(10.)))),
             )
+            .children(self.server_card(cx))
             .child(self.updates(cx))
             .child(card().child(heading(self.t("settings.setup"))).child(hint(self.t("settings.setupHint")).mb(px(14.))).child(div().flex().child(
                 button("again", true).child(self.t("settings.rerunSetup")).on_click(cx.listener(|s, _, _, _| {
