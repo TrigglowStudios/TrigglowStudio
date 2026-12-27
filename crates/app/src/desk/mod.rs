@@ -80,6 +80,8 @@ pub enum Power {
 /// It asks for the broadcast's settings.
 pub struct Settings;
 impl EventEmitter<Settings> for Desk {}
+/// What a page next to it wants.
+impl EventEmitter<crate::web::Ask> for Desk {}
 
 pub struct Desk {
     seat: seat::Mine,

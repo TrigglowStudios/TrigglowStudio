@@ -5,13 +5,16 @@ use super::menu::item;
 use super::view::{dock, icon_btn};
 use super::*;
 use crate::ui::*;
-use crate::web::{self, Ask, Panel};
+use crate::web::{self, Panel, Whose};
 use futures_util::StreamExt;
 use gpui::prelude::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::VecDeque;
+use studio_core::studio::scenes::Overlay;
 use studio_core::studio::settings::{Dock, dock_url};
 
+/// Before the id of the overlay whose settings are open.
+const PAGE: &str = "page:";
 const OURS: [&str; 2] = ["activity", "chat"];
 /// As many as are read back.
 const MOST: usize = 20;
@@ -70,11 +73,13 @@ impl Desk {
         all.retain(|(k, _)| self.dock_shown(k) && !self.docks.out.contains_key(k));
         all
     }
-    /// The page's address, and whether it is ours.
-    fn dock_page(&self, key: &str) -> Option<(String, bool)> {
+    fn dock_page(&self, key: &str) -> Option<(String, Whose)> {
+        if let Some(overlay) = key.strip_prefix(PAGE).and_then(Overlay::parse) {
+            return Some((format!("{}{}?panel=1", self.docks.web.web, overlay.page()), Whose::Panel));
+        }
         match key.strip_prefix("custom:") {
-            Some(id) => self.settings.custom_docks.iter().find(|d| d.id == id).map(|d| (d.url.clone(), false)),
-            None => Some((format!("{}/dock/{key}?studio=1&lang={}", self.docks.web.web, self.locale.tag()), true)),
+            Some(id) => self.settings.custom_docks.iter().find(|d| d.id == id).map(|d| (d.url.clone(), Whose::Another)),
+            None => Some((format!("{}/dock/{key}?studio=1&lang={}", self.docks.web.web, self.locale.tag()), Whose::OurDock)),
         }
     }
 
@@ -187,8 +192,8 @@ impl Desk {
                     next
                 });
                 let Ok(Some((page, out, web, key, handle))) = next else { return };
-                let Some((url, ours)) = page else { continue };
-                let made = Panel::beside(handle, &web, &url, ours);
+                let Some((url, whose)) = page else { continue };
+                let made = Panel::beside(handle, &web, &url, whose);
                 let asks = this.update(cx, |d, cx| {
                     // It went to another window meanwhile, or away.
                     if d.docks.out.get(&key).copied() != out || !matches!(d.docks.pages.get(&key), Some(Page::Making)) {
@@ -209,12 +214,11 @@ impl Desk {
                     asks
                 });
                 if let Ok(Some(asks)) = asks {
+                    let desk = this.clone();
                     cx.spawn(async move |cx| {
                         let mut asks = std::pin::pin!(asks);
                         while let Some(ask) = asks.next().await {
-                            if let Ask::Nav(studio_core::nav::Nav::External, url) = ask {
-                                cx.update(|cx| cx.open_url(&url));
-                            }
+                            let _ = desk.update(cx, |_, cx| cx.emit(ask));
                         }
                     })
                     .detach();
@@ -225,14 +229,24 @@ impl Desk {
     }
 
     fn pop_out(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
+        let Some(name) = self.all_docks().into_iter().find(|d| d.0 == key).map(|d| d.1) else { return };
+        self.open_page(key, name, (420., 640.), window, cx);
+    }
+    /// The settings of one of our overlays are a page of the panel.
+    pub fn open_overlay(&mut self, overlay: Overlay, window: &Window, cx: &mut Context<Self>) {
+        let title = self.t_with("studio.propsFor", &[("name", overlay.source_name())]);
+        self.open_page(&format!("{PAGE}{}", overlay.id()), title, (1100., 800.), window, cx);
+    }
+    fn open_page(&mut self, key: &str, name: SharedString, (wide, high): (f32, f32), window: &Window, cx: &mut Context<Self>) {
         if let Some(w) = self.docks.out.get(key) {
             let _ = w.update(cx, |_, window, _| window.activate_window());
             return;
         }
-        let Some(name) = self.all_docks().into_iter().find(|d| d.0 == key).map(|d| d.1) else { return };
         let (desk, mine) = (cx.entity(), key.to_owned());
+        let screen = window.display(cx).map_or(f32::MAX, |d| f32::from(d.bounds().size.height));
+        let high = (high + HEAD).min(screen - 80.);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered_at(window.bounds().center(), size(px(420.), px(640.) + px(HEAD))))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered_at(window.bounds().center(), size(px(wide), px(high))))),
             titlebar: Some(TitlebarOptions { title: Some(name), ..Default::default() }),
             window_min_size: Some(size(px(240.), px(200.))),
             window_decorations: Some(WindowDecorations::Server),

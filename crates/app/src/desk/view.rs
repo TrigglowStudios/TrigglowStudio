@@ -428,6 +428,8 @@ impl Desk {
         let Some(source) = self.editor.item(id).map(|i| i.source.clone()) else { return };
         if self.editor.scene_named(&source).is_some() {
             self.edit(cx, |e| e.select_scene(&source));
+        } else if let Some(overlay) = self.editor.source(&source).and_then(|s| s.trigglow) {
+            self.open_overlay(overlay, window, cx);
         } else {
             self.open_properties(&source, window, cx);
         }

@@ -240,6 +240,7 @@ impl Shell {
         let desk = cx.new(|cx| Desk::new(studio, locale, web, window, cx));
         cx.subscribe(&desk, |s, _, _: &Rebound, cx| s.bind_hotkeys(cx)).detach();
         cx.subscribe(&desk, |s, _, _: &desk::Settings, cx| s.open_studio_settings(cx)).detach();
+        cx.subscribe(&desk, |s, _, ask: &Ask, cx| s.on_ask(ask.clone(), cx)).detach();
         cx.observe(&desk, |s, _, cx| {
             if s.settings.open {
                 cx.notify();

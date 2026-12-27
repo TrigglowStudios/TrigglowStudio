@@ -61,7 +61,7 @@ impl Rule {
 }
 
 /// What the panel wants from the app.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Ask {
     /// It went to an address that isn't the panel's.
     Nav(Nav, String),
@@ -71,6 +71,16 @@ pub enum Ask {
     Settings,
     /// It is where the broadcast editor goes.
     Editor,
+}
+
+/// A page next to the editor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    OurDock,
+    /// One of the panel's, by itself.
+    Panel,
+    /// Any other the streamer added.
+    Another,
 }
 
 type Rect = (i32, i32, u32, u32);
@@ -174,13 +184,17 @@ impl Panel {
         Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
     }
 
-    /// A page next to the editor: one of our docks, on the panel's session, or any other the streamer added. The same
-    /// care as with [`Panel::new`].
-    pub fn beside(handle: RawWindowHandle, place: &Place, url: &str, ours: bool) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
+    /// Ours are on the panel's session. The same care as with [`Panel::new`].
+    pub fn beside(handle: RawWindowHandle, place: &Place, url: &str, whose: Whose) -> Result<(Panel, impl Stream<Item = Ask> + use<>), String> {
         let parent = Parent(sys::parent(handle)?);
         let (asks, mut inbox) = unbounded_channel();
         let popup = asks.clone();
-        let (profile, rule) = if ours { (&place.profile, Rule::Dock(place.web.clone())) } else { (&place.strangers, Rule::Anywhere) };
+        let (profile, rule) = match whose {
+            Whose::OurDock => (&place.profile, Rule::Dock(place.web.clone())),
+            Whose::Panel => (&place.profile, Rule::Panel(place.trust)),
+            Whose::Another => (&place.strangers, Rule::Anywhere),
+        };
+        let ours = whose != Whose::Another;
         let mut context = profile.open();
         let builder = WebViewBuilder::new_with_web_context(&mut context).with_background_color((0x11, 0x0f, 0x13, 0xff)).with_devtools(cfg!(debug_assertions));
         let builder = if ours { builder.with_user_agent(agent(true)) } else { builder };

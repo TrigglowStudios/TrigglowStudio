@@ -54,6 +54,21 @@ impl Overlay {
     pub fn source_name(self) -> &'static str {
         self.row().3
     }
+    /// Where the panel has its settings.
+    pub fn page(self) -> &'static str {
+        match self {
+            Overlay::Alerts => "/app/triggers",
+            Overlay::Chat => "/app/chat-overlay",
+            Overlay::Activity => "/app/activity-overlay",
+            Overlay::Goals => "/app/goals-overlay",
+            Overlay::Quests => "/app/quests",
+            Overlay::Giveaway => "/app/giveaways",
+            Overlay::Loyalty => "/app/loyalty",
+            Overlay::Music => "/app/music-requests",
+            Overlay::Credits => "/app/credits-overlay",
+            Overlay::Emotes => "/app/emotes-overlay",
+        }
+    }
     pub fn parse(id: &str) -> Option<Overlay> {
         Overlay::ALL.iter().find(|o| o.1 == id).map(|o| o.0)
     }
