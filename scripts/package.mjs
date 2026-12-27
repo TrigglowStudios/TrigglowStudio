@@ -32,7 +32,7 @@ if (windows) {
 }
 const ffmpeg = windows ? 'ffmpeg.exe' : 'ffmpeg';
 put(at('node_modules/ffmpeg-static', ffmpeg), ffmpeg);
-put(at('node_modules/ffmpeg-static/ffmpeg.LICENSE'), 'licenses/ffmpeg.LICENSE.txt');
+put(at('node_modules/ffmpeg-static', `${ffmpeg}.LICENSE`), 'licenses/ffmpeg.LICENSE.txt');
 fs.mkdirSync(path.join(app, 'resources')); // where the packages leave which one they are
 
 if (!process.argv.includes('--dir')) {
