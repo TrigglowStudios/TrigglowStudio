@@ -9,6 +9,26 @@ Licensed under the [GNU General Public License v3.0 or later](LICENSE). Trigglow
 
 This repository is only the desktop app. The web dashboard and the API it talks to (trigglow.com) are not part of it.
 
+## The Rust version
+
+Version 2 is this same app in Rust, in `crates/`, and it replaces the Electron one (`src/`), which the rest of this page describes. The window is drawn with [GPUI](https://www.gpui.rs), the dashboard is shown in the system's web view, and the engine is OBS Studio's own libobs.
+
+| Crate | What it has |
+|---|---|
+| `crates/core` | The rules: no network, no system |
+| `crates/services` | The system and the network: OBS, clips, games, updates, the session |
+| `crates/engine` | The broadcasting engine (libobs) |
+| `crates/app` | The window, the tray and the editor |
+
+```bash
+cargo run -p trigglow-studio            # Linux needs libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, libxdo-dev and libxkbcommon-x11-dev
+node scripts/fetch-engine.mjs           # Windows: the engine, in vendor/engine (then TRIGGLOW_OBS_DIR says where it is)
+cargo test --workspace
+node scripts/package.mjs                # the installers for this system, in release/
+```
+
+The installers have the same id, names and folder as the Electron ones, so that app updates to this one by itself. The first time it opens, it takes the settings, the scenes, the clips waiting to be uploaded and, on Windows, the session. A trial for invited people is `pnpm release 2.0.0-beta.1 --push`: it is published as a prerelease, which nobody is offered.
+
 ## How it works
 
 Electron shell around the Trigglow dashboard, **independent of the regular web app**: the web only reacts to its User-Agent (no bridge, no special routes). The shell loads `/app`, owns sign-in and its own settings, and keeps a local link to OBS so automations can drive it.

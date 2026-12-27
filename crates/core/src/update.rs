@@ -17,7 +17,9 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
 
 /// Only forward, and never to a trial version.
 pub fn is_newer(version: &str, than: &str) -> bool {
-    matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a > b)
+    // Who has a trial of a version gets that version when it comes out.
+    let (trial_of, trial) = than.split_once('-').map_or((than, false), |(v, _)| (v, true));
+    matches!((numbers(version), numbers(trial_of)), (Some(a), Some(b)) if a > b || (trial && a == b))
 }
 
 /// The file for this kind of installation: the one whose name ends like that.
@@ -49,6 +51,7 @@ mod tests {
     #[test]
     fn forward_only() {
         assert!(is_newer("2.0.1", "2.0.0") && is_newer("2.10.0", "2.9.9") && is_newer("3.0.0", "2.9.9"));
+        assert!(is_newer("2.0.0", "2.0.0-beta.1") && !is_newer("1.1.0", "2.0.0-beta.1") && !is_newer("2.0.0-beta.2", "2.0.0-beta.1"));
         for v in ["2.0.0", "1.9.9", "2.0.1-beta.1", "2.1", "2.1.0.0", "", "x"] {
             assert!(!is_newer(v, "2.0.0"), "{v}");
         }

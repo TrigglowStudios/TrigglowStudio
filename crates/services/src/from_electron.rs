@@ -76,10 +76,10 @@ fn reseal(config: &str, open: impl Fn(&str) -> Option<String>) -> String {
             holder["encrypted"] = new.encrypted.into();
         }
     };
-    if all["obs"].is_object() {
-        change(&mut all["obs"], "password");
+    if let Some(obs) = all.get_mut("obs").filter(|o| o.is_object()) {
+        change(obs, "password");
     }
-    if let Some(keys) = all["studioKeys"].as_array_mut() {
+    if let Some(keys) = all.get_mut("studioKeys").and_then(Value::as_array_mut) {
         keys.iter_mut().filter(|k| k.is_object()).for_each(|k| change(k, "key"));
     }
     all.to_string()
@@ -204,6 +204,7 @@ mod tests {
         add("api.trigglow.com", "other", b"no");
         add("api.trigglow.com", "trigglow_session", &[Sha256::digest("api.trigglow.com").as_slice(), b"a.b%2B%3D"].concat());
         add("apidev.trigglow.com", "trigglow_session", b"older+1");
+        drop(db);
         let of = |host: &str, key: &[u8]| chromium::session(&dir, &dir, host, key);
         assert_eq!(of("api.trigglow.com", &KEY).as_deref(), Some("a.b+="));
         assert_eq!(of("apidev.trigglow.com", &KEY).as_deref(), Some("older+1"));
