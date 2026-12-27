@@ -29,7 +29,7 @@ win:
 nsis:
   oneClick: true # no questions and no administrator: for this user, and it updates without being seen
   perMachine: false
-  include: packaging/installer.nsh # %LOCALAPPDATA%\Trigglow
+  include: installer.nsh # %LOCALAPPDATA%\Trigglow
   shortcutName: Trigglow Studio
   deleteAppDataOnUninstall: false
 
