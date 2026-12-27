@@ -286,7 +286,8 @@ mod tests {
             format!("version: {version}\nfiles:\n  - url: T.AppImage\n    sha512: {sha}\n    size: {}\n", NEW.len())
         };
         let good = Sha512::digest(NEW);
-        let same = env!("CARGO_PKG_VERSION");
+        // The feed never offers a beta: one of those finds the release before it.
+        let same = Some(env!("CARGO_PKG_VERSION")).filter(|v| !v.contains('-')).unwrap_or("1.1.0");
         let routes = [("good", feed(&good, "99.0.0")), ("bad", feed(&[0; 64], "99.0.0")), ("same", feed(&good, same))];
         let mut app = Router::new().route("/elsewhere", get(async || NEW));
         for (name, yml) in routes {
