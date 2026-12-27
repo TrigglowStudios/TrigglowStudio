@@ -4,6 +4,7 @@ mod ffi;
 mod output;
 mod preview;
 mod properties;
+mod trial;
 
 use ffi::*;
 pub use ffi::{Target, is_there};
@@ -22,6 +23,7 @@ use studio_core::studio::editor::{Editor, has_sound};
 use studio_core::studio::props::Property;
 use studio_core::studio::scenes::{Filter, Item, Settings, Size, Source, own_brand};
 use studio_core::studio::settings::{Broadcast, fps_of};
+pub use trial::Trial;
 
 /// What it needs to know when it starts.
 pub struct Start<'a> {

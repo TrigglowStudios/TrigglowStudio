@@ -1,5 +1,6 @@
 //! The broadcast editor: the engine, the scenes and what the streamer does to them. It lives on while another screen
 //! shows, so the stream does too.
+pub mod advise;
 mod dialog;
 mod docks;
 pub mod form;
@@ -105,6 +106,7 @@ pub struct Desk {
     recording: bool,
     /// Asking where to stream.
     starting: bool,
+    pub advice: advise::Advice,
     /// What to tell, and whether it is bad news.
     message: (SharedString, bool),
     menus: Menus,
@@ -206,6 +208,7 @@ impl Desk {
             live: false,
             recording: false,
             starting: false,
+            advice: Default::default(),
             message: Default::default(),
             menus: Menus::default(),
             copied_transform: None,
@@ -341,6 +344,9 @@ impl Desk {
         if self.starting || self.live {
             return;
         }
+        if self.trying() {
+            return self.say(self.t("studio.ac.running"), true);
+        }
         self.starting = true;
         self.say("".into(), false);
         let studio = self.studio.clone();
@@ -364,6 +370,9 @@ impl Desk {
         .detach();
     }
     fn record(&mut self, on: bool) {
+        if on && self.trying() {
+            return self.say(self.t("studio.ac.running"), true);
+        }
         let Some(engine) = &mut self.engine else { return };
         if !on {
             engine.stop(Out::Record);
@@ -406,7 +415,7 @@ impl Desk {
     }
 
     pub fn busy(&self) -> bool {
-        self.live || self.recording || self.starting
+        self.live || self.recording || self.starting || self.trying()
     }
     /// Another collection takes the place of this one. Not while something is going out.
     fn reopen(&mut self, change: impl FnOnce(&mut Files) -> std::io::Result<()>, cx: &mut Context<Self>) {

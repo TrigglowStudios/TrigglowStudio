@@ -1,4 +1,5 @@
 //! The broadcast editor: what is saved and what it means, without the engine.
+pub mod advice;
 pub mod editor;
 pub mod import;
 pub mod import_files;

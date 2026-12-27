@@ -6,7 +6,7 @@ use crate::widgets::*;
 use gpui::prelude::*;
 use gpui::*;
 use studio_core::studio::import::Note;
-use studio_services::imports::{Offer, Program, Report, With, offer};
+use studio_services::imports::{App as Program, Offer, Report, With, offer};
 
 #[derive(Default)]
 pub struct Bring {
@@ -52,7 +52,7 @@ impl Shell {
             return cx.notify();
         }
         b.busy = true;
-        let of_obs = found.program == Program::Obs;
+        let of_obs = found.app == Program::Obs;
         // The first setup doesn't offer so much.
         let with = if first { With { profile: !b.no_profile, ..With::default() } } else { b.with };
         let with = With { profile: with.profile && of_obs && b.offer.profile, key: with.key && of_obs && b.offer.key, ..with };
@@ -85,7 +85,7 @@ impl Shell {
         let b = &self.settings.studio.bring;
         let shell = cx.entity();
         let list = &b.offer.collections;
-        let of_obs = list.get(b.at).is_some_and(|f| f.program == Program::Obs);
+        let of_obs = list.get(b.at).is_some_and(|f| f.app == Program::Obs);
         let option = |id: &'static str, words: &str, on: bool, set: fn(&mut Bring, bool)| {
             let shell = shell.clone();
             tick(id, self.t(words), on, !b.busy, move |on, _, cx| {
@@ -96,7 +96,7 @@ impl Shell {
             })
         };
         let names = list.iter().map(|f| {
-            let program = self.t(if f.program == Program::Obs { "studio.imp.app.obs" } else { "studio.imp.app.slobs" });
+            let program = self.t(if f.app == Program::Obs { "studio.imp.app.obs" } else { "studio.imp.app.slobs" });
             SharedString::from(format!("{program} · {}", f.name))
         });
         let label = self.t("studio.imp.collection");

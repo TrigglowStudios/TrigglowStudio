@@ -50,9 +50,9 @@ pub enum What {
 pub struct Signal(pub Out, pub What);
 
 /// What the engine's callbacks are given.
-struct Listener {
+pub(crate) struct Listener {
     out: Out,
-    to: Sender<Signal>,
+    pub to: Sender<Signal>,
     /// Of the recording: the file, and whether an mp4 copy is wanted.
     file: String,
     copy: bool,
@@ -60,12 +60,12 @@ struct Listener {
     over: AtomicBool,
 }
 
-struct Output {
+pub(crate) struct Output {
     /// Before what it uses: it goes first.
-    handle: Owned,
+    pub handle: Owned,
     listener: Box<Listener>,
     /// Kept while it lives.
-    _uses: Vec<Owned>,
+    pub uses: Vec<Owned>,
 }
 
 const SIGNALS: [(&str, OnSignal); 5] = [("start", on_start), ("stop", on_stop), ("reconnect", on_reconnect), ("reconnect_success", on_reconnected), ("saved", on_saved)];
@@ -147,7 +147,7 @@ fn copy_as_mp4(from: String, to: Sender<Signal>) {
 }
 
 impl Output {
-    fn new(id: &str, settings: &Value, listener: Listener, uses: Vec<Owned>) -> Result<Output, String> {
+    pub fn new(id: &str, settings: &Value, listener: Listener, uses: Vec<Owned>) -> Result<Output, String> {
         let handle = unsafe { obs_output_create(c(id).as_ptr(), c(id).as_ptr(), data(settings).get(), null_mut()) };
         let handle = Owned::new(handle, obs_output_release).ok_or_else(|| format!("no {id}"))?;
         let listener = Box::new(listener);
@@ -155,19 +155,23 @@ impl Output {
         for (name, f) in signals_of(listener.out) {
             unsafe { signal_handler_connect(signals, c(name).as_ptr(), f, (&raw const *listener).cast_mut().cast()) };
         }
-        Ok(Output { handle, listener, _uses: uses })
+        Ok(Output { handle, listener, uses })
+    }
+    /// It ended, or couldn't begin.
+    pub fn over(&self) -> bool {
+        self.listener.over.load(Ordering::Relaxed)
     }
     fn active(&self) -> bool {
-        !self.listener.over.load(Ordering::Relaxed) && unsafe { obs_output_active(self.handle.get()) }
+        !self.over() && unsafe { obs_output_active(self.handle.get()) }
     }
-    fn start(&self) -> Result<(), String> {
+    pub fn start(&self) -> Result<(), String> {
         if unsafe { obs_output_start(self.handle.get()) } {
             return Ok(());
         }
         let why = text(unsafe { obs_output_get_last_error(self.handle.get()) });
         Err(if why.is_empty() { "start_failed".into() } else { why })
     }
-    fn set_audio(&self, encoders: &[Owned]) {
+    pub fn set_audio(&self, encoders: &[Owned]) {
         encoders.iter().enumerate().for_each(|(i, e)| unsafe { obs_output_set_audio_encoder(self.handle.get(), e.get(), i) });
     }
 }
@@ -190,6 +194,8 @@ pub struct Outputs {
     stream: Option<Output>,
     record: Option<Output>,
     replay: Option<Output>,
+    /// See `trial.rs`.
+    pub(crate) trial: Option<Output>,
     /// The one of the stream.
     video: Option<Owned>,
 }
@@ -204,7 +210,7 @@ impl Outputs {
         o.as_ref().is_some_and(Output::active)
     }
     pub fn any_active(&self) -> bool {
-        [Out::Stream, Out::Record, Out::Replay].into_iter().any(|o| self.active(o))
+        [Out::Stream, Out::Record, Out::Replay].into_iter().any(|o| self.active(o)) || self.trial.is_some()
     }
     pub fn stream(&self) -> Option<P> {
         self.stream.as_ref().filter(|o| o.active()).map(|o| o.handle.get())
@@ -258,17 +264,21 @@ fn quality_settings(id: &str, (w, h): (u32, u32), quality: &str) -> Value {
     }
 }
 
-fn audio_encoder(track: usize, kbps: u32) -> Option<Owned> {
+pub(crate) fn audio_encoder(track: usize, kbps: u32) -> Option<Owned> {
     let e = unsafe { obs_audio_encoder_create(c"ffmpeg_aac".as_ptr(), c(&format!("audio {}", track + 1)).as_ptr(), data(&json!({ "bitrate": kbps })).get(), track, null_mut()) };
     let e = Owned::new(e, obs_encoder_release)?;
     unsafe { obs_encoder_set_audio(e.get(), obs_get_audio()) };
     Some(e)
 }
-fn video_encoder(id: &str, settings: &Value) -> Result<Owned, String> {
+pub(crate) fn video_encoder(id: &str, settings: &Value) -> Result<Owned, String> {
     let e = unsafe { obs_video_encoder_create(c(id).as_ptr(), c("video").as_ptr(), data(settings).get(), null_mut()) };
     let e = Owned::new(e, obs_encoder_release).ok_or_else(|| format!("no {id}"))?;
     unsafe { obs_encoder_set_video(e.get(), obs_get_video()) };
     Ok(e)
+}
+pub(crate) fn service(server: &str, key: &str) -> Result<Owned, String> {
+    let s = unsafe { obs_service_create(c"rtmp_custom".as_ptr(), c"service".as_ptr(), data(&json!({ "server": server, "key": key })).get(), null_mut()) };
+    Owned::new(s, obs_service_release).ok_or_else(|| "no rtmp_custom".into())
 }
 
 impl Engine {
@@ -288,7 +298,7 @@ impl Engine {
         }
         Ok(self.outputs.video.as_ref().expect("just made").get())
     }
-    fn listener(&self, out: Out) -> Listener {
+    pub(crate) fn listener(&self, out: Out) -> Listener {
         Listener { out, to: self.signal.clone(), file: String::new(), copy: false, over: AtomicBool::new(false) }
     }
 
@@ -306,8 +316,7 @@ impl Engine {
             "new_socket_loop_enabled": s.network_optimizations,
             "low_latency_mode_enabled": s.low_latency,
         });
-        let service = unsafe { obs_service_create(c"rtmp_custom".as_ptr(), c"service".as_ptr(), data(&json!({ "server": server, "key": key })).get(), null_mut()) };
-        let service = Owned::new(service, obs_service_release).ok_or("no rtmp_custom")?;
+        let service = service(server, key)?;
         let audio = vec![audio_encoder(0, s.audio_bitrate).ok_or("no ffmpeg_aac")?];
         let kind = if server.starts_with("srt://") { "ffmpeg_mpegts_muxer" } else { "rtmp_output" };
         let mut out = Output::new(kind, &options, self.listener(Out::Stream), Vec::new())?;
@@ -319,8 +328,8 @@ impl Engine {
             obs_output_set_delay(o, if s.delay { s.delay_sec } else { 0 }, s.delay_preserve.into());
             obs_output_set_reconnect_settings(o, if s.reconnect { s.reconnect_retries as i32 } else { 0 }, s.reconnect_delay as i32);
         }
-        out._uses = audio;
-        out._uses.push(service);
+        out.uses = audio;
+        out.uses.push(service);
         out.start()?;
         self.outputs.stream = Some(out);
         Ok(())
@@ -345,7 +354,7 @@ impl Engine {
         out.set_audio(&uses);
         unsafe { obs_output_set_video_encoder(out.handle.get(), video) };
         uses.extend(own);
-        out._uses = uses;
+        out.uses = uses;
         Ok(out)
     }
 

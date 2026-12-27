@@ -257,6 +257,7 @@ engine! {
 
     fn obs_video_encoder_create(id: S, name: S, settings: P, hotkeys: P) -> P;
     fn obs_audio_encoder_create(id: S, name: S, settings: P, track: usize, hotkeys: P) -> P;
+    fn obs_encoder_set_scaled_size(e: P, w: u32, h: u32);
     fn obs_encoder_set_video(e: P, v: P);
     fn obs_encoder_set_audio(e: P, a: P);
     fn obs_encoder_release(e: P);

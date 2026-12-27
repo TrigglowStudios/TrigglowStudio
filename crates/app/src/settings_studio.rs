@@ -1,5 +1,6 @@
 //! The settings' tab about broadcasting: where to, how it looks and sounds, and the editor's shortcuts.
 use crate::desk::Desk;
+use crate::desk::advise::Advice;
 use crate::desk::form::{Write, choice, number, number_box, pick_paths, text_box, tick};
 use crate::desk::output::{Choices, OUTPUT_KEYS};
 use crate::field::Field;
@@ -214,7 +215,7 @@ impl Shell {
             .child(hint(self.t("studio.prof.hint")))
             .child(div().mt(px(12.)).child(pick))
             .child(row().child(new).child(copy).child(rename).child(remove))
-            .when(busy, |c| c.child(hint(self.t("studio.prof.busy")).mt(px(8.))))
+            .when(busy && !desk.read(cx).trying(), |c| c.child(hint(self.t("studio.prof.busy")).mt(px(8.))))
     }
     fn with_desk(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Desk, &mut Context<Desk>)) {
         if let Some(desk) = &self.desk {
@@ -366,11 +367,32 @@ impl Shell {
         let open = button("encoder-own", !used.is_empty())
             .child(self.t("studio.encoderSettings"))
             .on_click(move |_, window, cx| desk.update(cx, |d, cx| d.open_encoder(&used, encoder_name(&used).to_owned().into(), window, cx)));
-        let later = f.desk.read(f.cx).later;
+        let (later, busy, advice) = {
+            let d = f.desk.read(f.cx);
+            let text = match &d.advice {
+                Advice::None => None,
+                Advice::Working => Some((self.t("studio.ac.running"), Tone::Plain)),
+                Advice::Failed => Some((self.t("studio.ac.failed"), Tone::Bad)),
+                Advice::Applied => Some((self.t("studio.ac.applied"), Tone::Ok)),
+                Advice::Ready(a) => {
+                    let (fps, kbps, encoder) = (a.picture.fps.to_string(), a.kbps.to_string(), encoder_name(a.encoder));
+                    let all = [("size", &*sized(a.picture.output)), ("fps", &fps), ("kbps", &kbps), ("encoder", encoder)];
+                    Some((self.t_with(if a.measured { "studio.ac.measured" } else { "studio.ac.estimated" }, &all), Tone::Plain))
+                }
+            };
+            (d.later, d.busy(), text.map(|t| (t, matches!(d.advice, Advice::Ready(_)))))
+        };
+        let (find, take) = (f.desk.clone(), f.desk.clone());
+        let find = button("advise", !busy).child(self.t("studio.ac.run")).when(!busy, |b| b.on_click(move |_, _, cx| find.update(cx, |d, cx| d.advise(cx))));
+        let advice = advice.map(|((text, tone), ready)| {
+            let take = primary("advice-take", !busy).child(self.t("studio.ac.apply")).on_click(move |_, _, cx| take.update(cx, |d, cx| d.take_advice(cx)));
+            div().mt(px(12.)).child(status(text, tone)).when(ready, |d| d.child(row().child(take)))
+        });
         card()
             .child(heading(self.t("studio.streamGroup")))
             .child(two().child(encoder).child(bitrate).child(audio))
-            .child(row().child(open))
+            .child(row().child(open).child(find))
+            .children(advice)
             .when(later, |c| c.child(status(self.t("studio.savedNext"), Tone::Plain).mt(px(8.))))
     }
 

@@ -63,6 +63,7 @@ http
     if (url.pathname === '/api/profile') return known ? json({ locale: null }) : json({}, 401);
     if (url.pathname === '/api/multistream') return json({ ingestUrl: 'rtmp://localhost/live', streamKey: 'k', destinations: [{ id: '0b8f5a52-6a3f-4a07-9d8e-2f4a3c1b9e77', platform: 'kick', label: 'mine', enabled: true, connected: true }] });
     if (url.pathname === '/api/studio/accounts') return json({ accounts: [{ platform: 'youtube', label: 'My channel', ready: true }, { platform: 'twitch', label: 'me', ready: false }] });
+    if (url.pathname === '/api/studio/accounts/twitch/credentials') return json({ serverUrl: 'rtmp://127.0.0.1:1935/app', streamKey: 'live_1' });
     if (url.pathname === '/api/kick/clips/limits') return json({ planId: 'plus', maxUploadSeconds: 300, freeMaxUploadSeconds: 60, plusMaxUploadSeconds: 300, maxUploadBytes: 5e8 });
     if (url.pathname === '/api/desktop/update/latest-linux.yml') return res.end(FEED);
     if (url.pathname.endsWith('.AppImage')) return res.end(UPDATE);

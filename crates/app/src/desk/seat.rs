@@ -74,6 +74,9 @@ impl Desk {
 
     /// The replay runs with the length and the settings of now, as soon as nothing that is going out would notice.
     fn keep_up(&mut self) {
+        if self.trying() {
+            return;
+        }
         let busy = self.busy();
         let Some(engine) = &mut self.engine else { return };
         let s = &mut self.seat;
