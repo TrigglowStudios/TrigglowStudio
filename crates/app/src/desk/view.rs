@@ -834,8 +834,8 @@ impl Desk {
 }
 
 impl Render for Desk {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let beside = self.docks_column(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let beside = self.docks_column(cx);
         let share = |k: f32, d: Div| {
             let mut d = d.flex_basis(px(0.));
             d.style().flex_grow = Some(k);

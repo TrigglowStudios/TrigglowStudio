@@ -5,6 +5,7 @@ use crate::obs_card::Fix;
 use crate::settings_studio;
 use crate::shell::Shell;
 use crate::ui::*;
+use crate::web::Screen;
 use crate::widgets::*;
 use gpui::prelude::*;
 use gpui::*;
@@ -41,7 +42,6 @@ const ALERTS: [&str; 5] = ["skip", "toggle-mute", "toggle-pause", "clear", "repe
 const MUSIC: [&str; 6] = ["music-skip", "music-toggle-pause", "music-volume-up", "music-volume-down", "music-clear", "music-toggle-requests"];
 
 pub struct Settings {
-    pub open: bool,
     tab: Tab,
     replay: Fix,
     clip_asked: bool,
@@ -79,7 +79,6 @@ impl Settings {
             announce: field(&p.clip_announce_text, 200, |s, text| s.studio.set_prefs(|p| p.clip_announce_text = text)),
             games: field(&p.game_highlights_dir, 500, |s, text| s.studio.set_prefs(|p| p.game_highlights_dir = text)),
             studio: settings_studio::Tab::new(window, cx),
-            open: false,
             tab: Tab::default(),
             replay: Fix::default(),
             clip_asked: false,
@@ -159,14 +158,10 @@ impl Shell {
         if self.settings.capturing.is_none() && window.focused(cx).is_none() {
             window.focus(&self.settings.keys, cx);
         }
-        div().id("settings").size_full().overflow_y_scroll().when(self.settings.capturing.is_none(), |d| d.track_focus(&self.settings.keys)).child(
+        // The page around it has the title, the room and the scroll.
+        div().id("settings").w_full().when(self.settings.capturing.is_none(), |d| d.track_focus(&self.settings.keys)).child(
             div()
                 .w_full()
-                .max_w(px(760.))
-                .mx_auto()
-                .px(px(24.))
-                .py(px(28.))
-                .child(div().mb(px(16.)).text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child(self.t("titlebar.settings")))
                 .child(
                     div()
                         .flex()
@@ -687,7 +682,13 @@ impl Shell {
         [self.settings.tab, Tab::Studio, Tab::Obs].into_iter().find(|t| self.offers_tab(*t)).unwrap_or(Tab::Clips)
     }
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings.open = self.state.view == app::View::Panel;
+        if self.state.view == app::View::Panel && !self.shows(Screen::Settings) {
+            self.open_page("/app/settings?tab=desktop");
+        }
+        self.settings_shown(cx);
+    }
+    /// They come up: what they say is what there is now.
+    pub fn settings_shown(&mut self, cx: &mut Context<Self>) {
         if self.settings_tab() == Tab::Studio {
             self.look_at_studio(cx);
         }
@@ -761,7 +762,7 @@ impl Shell {
             .child(self.updates(cx))
             .child(card().child(heading(self.t("settings.setup"))).child(hint(self.t("settings.setupHint")).mb(px(14.))).child(div().flex().child(
                 button("again", true).child(self.t("settings.rerunSetup")).on_click(cx.listener(|s, _, _, _| {
-                    s.settings.open = false;
+                    s.open_page("/app");
                     s.studio.restart_onboarding();
                 })),
             )))

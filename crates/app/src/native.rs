@@ -19,16 +19,39 @@ pub fn show(window: &gpui::Window) {
     window.activate_window();
 }
 
+/// The keyboard comes back from a page inside it.
+pub fn focus(window: &gpui::Window) -> impl FnOnce() + use<> {
+    let h = handle(window);
+    move || h.into_iter().for_each(sys::focus)
+}
+
 #[cfg(target_os = "linux")]
 mod sys {
     use super::*;
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt, EventMask, UnmapNotifyEvent};
+    use x11rb::protocol::xproto::{ConnectionExt, EventMask, InputFocus, UnmapNotifyEvent};
 
     pub fn show(h: RawWindowHandle, on: bool) {
         let RawWindowHandle::Xcb(h) = h else { return };
         if let Err(e) = map(h.window.get(), on) {
             eprintln!("[window] {e}");
+        }
+    }
+
+    pub fn focus(h: RawWindowHandle) {
+        let RawWindowHandle::Xcb(h) = h else { return };
+        let Ok((x, _)) = x11rb::connect(None) else { return };
+        let window = h.window.get();
+        // Only from one of its own: never from another program.
+        let inside = |mut w: u32| {
+            while w > 1 && w != window {
+                w = x.query_tree(w).ok()?.reply().ok()?.parent;
+            }
+            Some(w == window)
+        };
+        let now = x.get_input_focus().ok().and_then(|f| f.reply().ok()).map_or(0, |f| f.focus);
+        if now != window && inside(now) == Some(true) {
+            let _ = x.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME).map(|c| c.check());
         }
     }
 
@@ -51,7 +74,16 @@ mod sys {
 mod sys {
     use super::*;
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+
+    pub fn focus(h: RawWindowHandle) {
+        let RawWindowHandle::Win32(h) = h else { return };
+        let window = HWND(h.hwnd.get() as _);
+        if unsafe { GetFocus() } != window {
+            let _ = unsafe { SetFocus(Some(window)) };
+        }
+    }
 
     pub fn show(h: RawWindowHandle, on: bool) {
         let RawWindowHandle::Win32(h) = h else { return };
@@ -63,4 +95,5 @@ mod sys {
 mod sys {
     use super::*;
     pub fn show(_: RawWindowHandle, _: bool) {}
+    pub fn focus(_: RawWindowHandle) {}
 }

@@ -164,35 +164,40 @@ impl Shell {
                         }))
                         .child(name)
                 });
+                let place = self.list_place.clone();
                 d.child(
                     deferred(
                         div()
-                            .id("list")
                             .absolute()
                             .top(px(46.))
                             .left_0()
                             .w_full()
                             .min_w(px(150.))
-                            .max_h(px(300.))
-                            .flex()
-                            .flex_col()
-                            .overflow_y_scroll()
-                            .occlude()
-                            .p(px(6.))
-                            .rounded(px(12.))
-                            .bg(rgb(PANEL))
-                            .border_1()
-                            .border_color(line())
-                            .shadow_lg()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .role(Role::ListBox)
-                            .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                                s.menu = None;
-                                s.menu_press = Some(e.position);
-                                cx.notify();
-                            }))
-                            .children(options),
+                            .child(
+                                div()
+                                    .id("list")
+                                    .max_h(px(300.))
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_y_scroll()
+                                    .occlude()
+                                    .p(px(6.))
+                                    .rounded(px(12.))
+                                    .bg(rgb(PANEL))
+                                    .border_1()
+                                    .border_color(line())
+                                    .shadow_lg()
+                                    .text_size(px(13.))
+                                    .line_height(px(20.))
+                                    .role(Role::ListBox)
+                                    .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                                        s.menu = None;
+                                        s.menu_press = Some(e.position);
+                                        cx.notify();
+                                    }))
+                                    .children(options),
+                            )
+                            .child(canvas(move |b, _, _| place.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()),
                     )
                     .with_priority(1),
                 )

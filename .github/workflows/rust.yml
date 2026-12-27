@@ -129,6 +129,41 @@ jobs:
             & $test $one --ignored --nocapture
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      - name: Show the editor and the settings inside the panel
+        shell: pwsh
+        run: |
+          # The page's sidebar and its menus stay in sight, and what the app draws is seen between them.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Security
+          $env:APPDATA = "$PWD/appdata-studio"
+          $env:TRIGGLOW_OBS_DIR = "$PWD/vendor/engine"
+          $env:TRIGGLOW_WEB_URL = $env:TRIGGLOW_API_URL = 'http://localhost:5199'
+          $data = "$env:APPDATA/Trigglow Studio"
+          New-Item -ItemType Directory $data | Out-Null
+          $sealed = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('tok'), $null, 'CurrentUser')
+          [IO.File]::WriteAllText("$data/session", "dpapi:$([Convert]::ToBase64String($sealed))")
+          [IO.File]::WriteAllText("$data/config.json", '{"onboarded":true,"prefs":{"engine":"studio","studioAccess":true}}')
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $code = 0
+          foreach ($one in @('editor', '/app/studio'), @('settings', '/app/settings?tab=desktop')) {
+            $env:START = $one[1]
+            $web = Start-Process node scripts/pretend-trigglow.mjs -PassThru -RedirectStandardOutput "shots/$($one[0])-web.log"
+            $app = Start-Process target/debug/trigglow-studio.exe -PassThru -RedirectStandardError "shots/$($one[0]).log"
+            Start-Sleep 25
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$PWD/shots/$($one[0]).png")
+            $seen = @{ '10,122,85' = 0; '194,65,12' = 0; '29,26,33' = 0 }
+            for ($x = 0; $x -lt $bmp.Width; $x += 4) { for ($y = 0; $y -lt $bmp.Height; $y += 4) {
+              $c = $bmp.GetPixel($x, $y); $k = "$($c.R),$($c.G),$($c.B)"; if ($seen.ContainsKey($k)) { $seen[$k]++ }
+            } }
+            $app.Refresh()
+            "$($one[0]): running $(-not $app.HasExited), sidebar $($seen['10,122,85']), menu $($seen['194,65,12']), the app's cards $($seen['29,26,33'])"
+            if ($app.HasExited -or $seen['10,122,85'] -lt 500 -or $seen['194,65,12'] -lt 500 -or $seen['29,26,33'] -lt 500) { $code = 1 }
+            Stop-Process $app, $web -ErrorAction SilentlyContinue
+            Wait-Process $app.Id, $web.Id -Timeout 10 -ErrorAction SilentlyContinue
+            Get-Content "shots/$($one[0]).log" -Tail 20
+          }
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:

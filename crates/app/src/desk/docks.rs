@@ -51,6 +51,14 @@ impl Docks {
             }
         }
     }
+    /// What was over them has gone.
+    pub fn redraw(&self) {
+        for page in self.pages.values() {
+            if let Page::Ready(p) = page {
+                p.redraw();
+            }
+        }
+    }
     pub fn close_all(&mut self, cx: &mut App) {
         self.pages.clear();
         for (_, w) in self.out.drain() {
@@ -279,11 +287,15 @@ impl Desk {
     }
 
     /// The column, unless there is nothing to show in it.
-    pub fn docks_column(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn docks_column(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let all = self.docks_beside();
         self.docks.hide_but(|k| all.iter().any(|a| a.0 == k));
-        let wide = if window.viewport_size().width < px(1100.) { 300. } else { 340. };
+        let wide = if self.wide < px(1100.) { 300. } else { 340. };
         let one = |(key, name): (String, SharedString)| {
+            // Ours have their own title, how they are and their menu.
+            if OURS.contains(&key.as_str()) {
+                return div().flex_1().min_h(px(120.)).flex().flex_col().border_1().border_color(line()).child(page_of(&cx.entity(), key));
+            }
             let id = SharedString::from(key.clone());
             let more = {
                 let (key, name) = (key.clone(), name.clone());

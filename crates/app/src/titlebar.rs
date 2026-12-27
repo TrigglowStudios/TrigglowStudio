@@ -73,12 +73,7 @@ impl Shell {
                     .flex()
                     .gap(px(2.))
                     .ml(px(8.))
-                    .child(small("back", "back", panel).on_click(cx.listener(|s, _, _, cx| {
-                        if !std::mem::take(&mut s.settings.open) && !std::mem::take(&mut s.editing) {
-                            s.web(|w| w.back());
-                        }
-                        cx.notify();
-                    })))
+                    .child(small("back", "back", panel).on_click(cx.listener(|s, _, _, _| s.web(|w| w.back()))))
                     .child(small("forward", "forward", panel).on_click(cx.listener(|s, _, _, _| s.web(|w| w.forward()))))
                     .child(small("reload", "reload", true).on_click(cx.listener(|s, _, _, _| s.reload()))),
             )
@@ -102,13 +97,7 @@ impl Shell {
                         .child("OBS"),
                 )
             })
-            .child(small("settings", "settings", panel).on_click(cx.listener(|s, _, _, cx| {
-                if std::mem::take(&mut s.settings.open) {
-                    cx.notify();
-                } else {
-                    s.open_settings(cx);
-                }
-            })))
+            .child(small("settings", "settings", panel).on_click(cx.listener(|s, _, _, cx| s.open_settings(cx))))
             .child(
                 div()
                     .flex()

@@ -6865,6 +6865,7 @@ name = "trigglow-studio"
 version = "2.0.0"
 dependencies = [
  "futures-util",
+ "gdkx11",
  "global-hotkey",
  "gpui",
  "gpui_platform",

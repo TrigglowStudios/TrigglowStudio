@@ -2,6 +2,8 @@
 // session "tok" (or from the app: the second poll approves it), and a panel that frames every page of the app.
 //   node scripts/pretend-trigglow.mjs
 //   TRIGGLOW_WEB_URL=http://localhost:5199 TRIGGLOW_API_URL=http://localhost:5199 cargo run -p trigglow-studio
+// Its sidebar opens the editor and the settings where the web has them; START=/app/studio starts there, with a menu of
+// the page over the app's screen.
 // It prints what the app asks for and what its pages tell the panel ("PAGE …").
 import { createHash } from 'node:crypto';
 import http from 'node:http';
@@ -13,9 +15,10 @@ let polls = 0;
 const UPDATE = Buffer.from('#!/bin/sh\necho updated\n'.padEnd(5e6));
 const FEED = `version: 99.0.0\nfiles:\n  - url: Trigglow-99.0.0.AppImage\n    sha512: ${createHash('sha512').update(UPDATE).digest('base64')}\n    size: ${UPDATE.length}\n`;
 
-const PANEL = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">
-<style>iframe{border:0;width:100%;display:block;margin:4px 0}#pages{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}</style>
-<button id="studio" onclick="history.pushState(null, '', '/app/studio')">Studio</button><div id="pages"></div><script>
+const PANEL = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px 12px 12px 92px;background:#161318;color:#efe9e1;font:14px sans-serif">
+<style>[hidden]{display:none!important}iframe{border:0;width:100%;display:block;margin:4px 0}#pages{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}</style>
+<nav style="position:fixed;inset:0 auto 0 0;width:76px;background:#0a7a55"><button onclick="go('/app')">Panel</button><button id="studio" onclick="go('/app/studio')">Studio</button><button onclick="go('/app/settings?tab=desktop')">Ajustes</button></nav>
+<div id="pages"></div><div id="room" hidden></div><div id="menu" role="menu" hidden style="position:fixed;left:60px;top:200px;width:220px;height:120px;background:#c2410c">Menu</div><script>
 const O = window.__trigglowPages;
 const say = (...a) => fetch('/log?' + encodeURIComponent(a.join(' ')));
 say('origin', O);
@@ -25,12 +28,27 @@ const frames = ['install.html?name=Trigglow%20Alerts&lang=es&url=' + encodeURICo
   pages.append(f);
   return f;
 });
+// The editor fills the window but for the sidebar; the settings are as high as the app says.
+let framed;
+const go = (path) => {
+  history.pushState(null, '', path);
+  const editor = path === '/app/studio', page = editor ? 'studio.html' : path.startsWith('/app/settings') ? 'settings.html' : '';
+  room.hidden = !page; pages.hidden = !!page; menu.hidden = !(page && ${JSON.stringify(!!process.env.START)});
+  room.replaceChildren(); framed = null;
+  if (!page) return;
+  framed = document.createElement('iframe');
+  framed.src = O + '/' + page + '?lang=es';
+  framed.style = editor ? 'position:fixed;left:92px;top:12px;width:calc(100vw - 108px);height:calc(100vh - 24px);margin:0' : 'max-width:672px';
+  room.append(framed);
+};
+const START = ${JSON.stringify(process.env.START ?? '')};
+if (START) go(START);
 // Another site inside the panel: it must get nothing.
 const other = document.createElement('iframe');
 other.src = 'http://127.0.0.1:5199/other?' + encodeURIComponent(O);
 pages.append(other);
 addEventListener('message', (e) => {
-  const f = frames.find((f) => f.contentWindow === e.source), m = e.data;
+  const f = [...frames, framed].find((f) => f?.contentWindow === e.source), m = e.data;
   if (!f) return;
   if (m.type === 'trigglow:panel-height') { f.height = m.height; return; }
   say('from', e.origin, f.name, JSON.stringify(m).replace(/token=\\w+/, 'token=…').slice(0, 300));
@@ -70,7 +88,7 @@ http
     if (url.pathname === '/other') return html(OTHER);
     if (url.searchParams.get('panel') === '1') return html(`<!doctype html><meta charset="utf-8"><body style="margin:0;padding:24px;background:#161318;color:#efe9e1;font:16px sans-serif">${url.pathname} ${known ? 'signed in' : 'no session'}<p><a style="color:#a18aff" href="/auth/spotify/start">link</a>`);
     if (url.pathname.startsWith('/app')) return html(PANEL);
-    if (url.pathname.startsWith('/dock/')) return html(`<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;background:#161318;color:#efe9e1;font:14px sans-serif">${url.pathname} ${url.search.replaceAll('&', ' ')} ${known ? 'signed in' : 'no session'}<p><a style="color:#a18aff" href="/app/clips">out</a>`);
+    if (url.pathname.startsWith('/dock/')) return html(`<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px 12px 12px 92px;background:#161318;color:#efe9e1;font:14px sans-serif">${url.pathname} ${url.search.replaceAll('&', ' ')} ${known ? 'signed in' : 'no session'}<p><a style="color:#a18aff" href="/app/clips">out</a>`);
     json({}, url.pathname === '/log' ? 200 : 404);
   })
   .listen(5199);

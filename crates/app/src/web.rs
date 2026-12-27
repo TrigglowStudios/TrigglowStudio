@@ -1,5 +1,6 @@
 //! The panel: Trigglow's own web, in the system's web view, as a window inside ours; and the pages next to the editor.
-//! They are always drawn over what GPUI draws, so nothing of ours may need that space while they show.
+//! They are always drawn over what GPUI draws. Where a page of the panel frames a screen of ours, the panel's window has a
+//! hole of that shape ([`Hole`]), and the screen is seen, and touched, through it.
 use crate::frames::{self, Frames};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
@@ -67,10 +68,44 @@ pub enum Ask {
     Nav(Nav, String),
     /// It saved the profile: the language may be another.
     Profile,
-    /// It is where the app's settings used to be.
-    Settings,
-    /// It is where the broadcast editor goes.
+    /// Where it frames a screen of ours; None: nowhere.
+    Hole(Option<Hole>),
+}
+
+/// The screens of the app that are inside a page of the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
     Editor,
+    Settings,
+}
+
+/// The frame of one of our screens, in the page's own pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hole {
+    pub screen: Screen,
+    /// All of it, and what isn't scrolled out: x, y, width and height.
+    pub at: [f32; 4],
+    pub seen: [f32; 4],
+    /// What the page shows over it: a menu, a dialog.
+    pub over: Vec<[f32; 4]>,
+    /// The page's colour behind it.
+    pub back: u32,
+    /// How wide the page is.
+    pub wide: f32,
+}
+impl Hole {
+    fn read(m: &serde_json::Value) -> Option<Hole> {
+        let n = |v: &serde_json::Value| v.as_f64().map(|n| n as f32).filter(|n| n.is_finite() && n.abs() < 1e5);
+        let rect = |v: &serde_json::Value| Some([n(&v[0])?, n(&v[1])?, n(&v[2])?.max(0.), n(&v[3])?.max(0.)]);
+        let screen = match m["screen"].as_str()? {
+            "studio" => Screen::Editor,
+            "settings" => Screen::Settings,
+            _ => return None,
+        };
+        let back = (0..3).try_fold(0, |all, i| Some(all << 8 | u32::try_from(m["back"][i].as_u64()?).ok()?.min(255)))?;
+        let over = m["over"].as_array()?.iter().filter_map(rect).collect();
+        Some(Hole { screen, at: rect(&m["at"])?, seen: rect(&m["seen"])?, over, back, wide: n(&m["wide"]).filter(|w| *w > 0.)? })
+    }
 }
 
 /// A page next to the editor.
@@ -83,7 +118,7 @@ pub enum Whose {
     Another,
 }
 
-type Rect = (i32, i32, u32, u32);
+pub type Rect = (i32, i32, u32, u32);
 
 pub struct Panel {
     view: WebView,
@@ -92,6 +127,15 @@ pub struct Panel {
     api: String,
     at: Rect,
     shown: bool,
+    cut: Cut,
+    zoom: f64,
+}
+
+/// What of the panel's window isn't there, in its own physical pixels: the holes, and what is over them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cut {
+    pub holes: Vec<Rect>,
+    pub over: Vec<Rect>,
 }
 
 struct Parent(RawWindowHandle);
@@ -118,6 +162,68 @@ const SCRIPT: &str = r#"(() => {
     if (res.ok && method.toUpperCase() === 'PATCH' && new URL(res.url).pathname === '/api/profile') say({ profile: true });
     return res;
   };
+
+  // Where the page frames a screen of the app: the app draws it there, seen through a hole in this window.
+  let told = '', dirty = true, over = [], looked = 0, asked = 0, tall = 0;
+  const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+  const holds = ([x, y, w, h], px, py) => px >= x && py >= y && px <= x + w && py <= y + h;
+  // The menus and dialogs over it: whatever is found there that isn't the frame.
+  const covers = (frame, [x, y, w, h]) => {
+    const found = new Set();
+    const nx = Math.ceil(w / 32), ny = Math.ceil(h / 32);
+    for (let i = 0; i <= nx; i++) for (let j = 0; j <= ny; j++) {
+      const px = Math.min(x + 1 + i * 32, x + w - 2), py = Math.min(y + 1 + j * 32, y + h - 2);
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || hit.contains(frame)) continue;
+      let most = hit;
+      for (let el = hit; el && !el.contains(frame); el = el.parentElement)
+        if (holds(box(el), px, py) && getComputedStyle(el).pointerEvents !== 'none') most = el;
+      found.add(most);
+    }
+    return [...found].slice(0, 20).map(box);
+  };
+  const look = () => {
+    const frame = [...document.querySelectorAll('iframe')].find((f) => /^\/(studio|settings)\.html/.test(f.src.startsWith(PAGES) ? f.src.slice(PAGES.length) : '') && f.getClientRects().length);
+    let hole = null;
+    if (frame) {
+      const at = box(frame), screen = frame.src.includes('/studio.html') ? 'studio' : 'settings';
+      let [l, t, r, b] = [Math.max(at[0], 0), Math.max(at[1], 0), Math.min(at[0] + at[2], innerWidth), Math.min(at[1] + at[3], innerHeight)];
+      let back = null;
+      for (let el = frame.parentElement; el; el = el.parentElement) {
+        const css = getComputedStyle(el);
+        const rgba = css.backgroundColor.match(/[\d.]+/g);
+        if (!back && css.backgroundColor.startsWith('rgb') && rgba[3] !== '0') back = rgba.slice(0, 3).map(Math.round);
+        if (el === document.body || css.overflowY === 'visible') continue;
+        const [x, y, w, h] = box(el);
+        [l, t, r, b] = [Math.max(l, x), Math.max(t, y), Math.min(r, x + w), Math.min(b, y + h)];
+      }
+      const seen = [l, t, Math.max(r - l, 0), Math.max(b - t, 0)];
+      const now = performance.now();
+      if ((dirty && now - looked > 80) || now - looked > 500) {
+        [dirty, looked] = [false, now];
+        over = seen[2] > 4 && seen[3] > 4 ? covers(frame, seen) : [];
+      }
+      if (screen === 'settings' && tall && Math.abs(at[3] - tall) >= 1 && now - asked > 100) {
+        asked = now;
+        frame.contentWindow.postMessage({ type: 'trigglow:app-height', height: tall }, PAGES);
+      }
+      hole = { screen, at, seen, over, back: back ?? [22, 19, 24], wide: innerWidth };
+    }
+    const saying = JSON.stringify(hole);
+    if (saying !== told) { told = saying; say({ key: KEY, hole }); }
+    if (hole) requestAnimationFrame(look); else setTimeout(look, 60);
+  };
+  new MutationObserver(() => { dirty = true; }).observe(document, { subtree: true, childList: true, attributes: true });
+  window.__trigglowApp = {
+    height: (h) => { tall = h; },
+    scroll: (x, y) => {
+      let el = document.querySelector(`iframe[src^="${PAGES}/settings.html"]`);
+      while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+      el?.scrollBy({ left: x, top: y, behavior: 'instant' });
+    },
+  };
+  say({ key: KEY, hole: null });
+  look();
 })();"#;
 
 /// The panel offers the editor when the engine runs.
@@ -141,24 +247,25 @@ impl Panel {
         let trust = place.trust;
         let (said, popup) = (asks.clone(), asks.clone());
         let mut context = place.profile.open();
+        // Only that script knows it: a page the panel frames can't say where our screens are.
+        let key = studio_core::random_hex(16);
+        let script = format!("window.__trigglowPages = {:?};\n{}", frames::ORIGIN, SCRIPT.replace("KEY", &format!("{key:?}")).replace("PAGES", "window.__trigglowPages"));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_user_agent(agent(engine))
             .with_background_color((0x16, 0x13, 0x18, 0xff))
             .with_devtools(cfg!(debug_assertions))
-            .with_initialization_script(format!("window.__trigglowPages = {:?};\n{SCRIPT}", frames::ORIGIN))
+            .with_initialization_script(script)
             .with_ipc_handler(move |req| {
                 let Ok(m) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
                 // Any page can talk here: only addresses, judged like any other, and a hint to read the profile again.
-                if m["profile"] == true {
+                if m["key"] == key.as_str() {
+                    let _ = said.send(Ask::Hole(Hole::read(&m["hole"])));
+                } else if m["profile"] == true {
                     let _ = said.send(Ask::Profile);
                 } else if let Some(at) = m["at"].as_str() {
                     let nav = classify(at, trust);
                     if nav == Nav::SignIn {
                         let _ = said.send(Ask::Nav(nav, at.to_owned()));
-                    } else if nav == Nav::Allow && at.contains("/app/settings?") && at.contains("tab=desktop") {
-                        let _ = said.send(Ask::Settings);
-                    } else if nav == Nav::Allow && url::Url::parse(at).is_ok_and(|u| u.path() == "/app/studio") {
-                        let _ = said.send(Ask::Editor);
                     }
                 }
             })
@@ -178,7 +285,7 @@ impl Panel {
         let builder = if served { builder } else { builder.with_asynchronous_custom_protocol(frames::SCHEME.into(), move |_, req, responder| pages.serve(req, responder)) };
         let view = sys::build(builder, &parent, Rule::Panel(trust), asks).map_err(|e| e.to_string())?;
         drop(context);
-        let mut panel = Panel { view, _profile: place.profile, api: place.api, at: (0, 0, 0, 0), shown: true };
+        let mut panel = Panel { view, _profile: place.profile, api: place.api, at: (0, 0, 0, 0), shown: true, cut: Cut::default(), zoom: 1. };
         panel.set_session(Some(session));
         panel.load(&format!("{}{path}", place.web));
         Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
@@ -206,7 +313,7 @@ impl Panel {
         });
         let view = sys::build(builder, &parent, rule, asks).map_err(|e| e.to_string())?;
         drop(context);
-        let panel = Panel { view, _profile: profile.clone(), api: place.api.clone(), at: (0, 0, 0, 0), shown: true };
+        let panel = Panel { view, _profile: profile.clone(), api: place.api.clone(), at: (0, 0, 0, 0), shown: true, cut: Cut::default(), zoom: 1. };
         Ok((panel, futures_util::stream::poll_fn(move |cx| inbox.poll_recv(cx)).fuse()))
     }
 
@@ -251,6 +358,35 @@ impl Panel {
             self.at = r;
             let _ = self.view.set_bounds(wry::Rect { position: PhysicalPosition::new(r.0, r.1).into(), size: PhysicalSize::new(r.2, r.3).into() });
         }
+    }
+    /// Leaves holes in it. What is over them has to be over the engine's windows too.
+    pub fn cut(&mut self, cut: Cut) {
+        let raise = !cut.over.is_empty();
+        if self.cut != cut {
+            sys::cut(&self.view, &cut);
+            self.cut = cut;
+            self.redraw(); // what was a hole has nothing in it yet
+        }
+        if raise {
+            sys::raise(&self.view);
+        }
+    }
+    pub fn redraw(&self) {
+        sys::redraw(&self.view);
+    }
+    pub fn zoom(&mut self, zoom: f64) {
+        if (self.zoom - zoom).abs() > 0.001 {
+            self.zoom = zoom;
+            let _ = self.view.zoom(zoom);
+        }
+    }
+    /// How tall the settings are, for the page to leave room for them.
+    pub fn settings_height(&self, height: f32) {
+        let _ = self.view.evaluate_script(&format!("window.__trigglowApp?.height({height})"));
+    }
+    /// The wheel over the settings moves the page.
+    pub fn scroll(&self, x: f32, y: f32) {
+        let _ = self.view.evaluate_script(&format!("window.__trigglowApp?.scroll({x}, {y})"));
     }
     pub fn show(&mut self, on: bool) {
         if std::mem::replace(&mut self.shown, on) != on {
@@ -312,6 +448,48 @@ mod sys {
         Ok(view)
     }
 
+    /// Of the window that the page has inside ours.
+    fn window_of(view: &WebView) -> Option<u32> {
+        use gtk::prelude::WidgetExt;
+        let window = view.webview().toplevel()?.window()?.downcast::<gdkx11::X11Window>().ok()?;
+        u32::try_from(window.xid()).ok()
+    }
+    thread_local! {
+        static X: Option<x11rb::rust_connection::RustConnection> = x11rb::connect(None).ok().map(|(x, _)| x);
+    }
+    pub fn cut(view: &WebView, cut: &Cut) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt, SK, SO};
+        use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
+        let rects = |all: &[Rect]| all.iter().map(|r| Rectangle { x: r.0 as i16, y: r.1 as i16, width: r.2 as u16, height: r.3 as u16 }).collect::<Vec<_>>();
+        let Some(window) = window_of(view) else { return };
+        let all = Rectangle { x: 0, y: 0, width: i16::MAX as u16, height: i16::MAX as u16 };
+        X.with(|x| {
+            let Some(x) = x else { return };
+            for (how, what) in [(SO::SET, vec![all]), (SO::SUBTRACT, rects(&cut.holes)), (SO::UNION, rects(&cut.over))] {
+                let _ = x.shape_rectangles(how, SK::BOUNDING, ClipOrdering::UNSORTED, window, 0, 0, &what);
+            }
+            let _ = x.flush();
+        });
+    }
+    pub fn raise(view: &WebView) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt, StackMode};
+        let Some(window) = window_of(view) else { return };
+        X.with(|x| {
+            if let Some(x) = x {
+                let _ = x.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                let _ = x.flush();
+            }
+        });
+    }
+
+    /// It doesn't hear that something over it has gone.
+    pub fn redraw(view: &WebView) {
+        use gtk::prelude::WidgetExt;
+        view.webview().queue_draw();
+    }
+
     /// GTK has its own event loop: it is drained from ours.
     pub fn pump() {
         for _ in 0..50 {
@@ -335,6 +513,39 @@ mod sys {
         let builder = wry::WebViewBuilderExtWindows::with_https_scheme(builder, true);
         builder.with_navigation_handler(move |url| allowed(&url, &rule, &asks)).build_as_child(parent)
     }
+
+    #[cfg(windows)]
+    pub fn cut(view: &WebView, cut: &Cut) {
+        use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_COMBINE_MODE, RGN_DIFF, RGN_OR, SetWindowRgn};
+        let window = wry::WebViewExtWindows::hwnd(view);
+        unsafe {
+            if cut.holes.is_empty() {
+                SetWindowRgn(window, None, true);
+                return;
+            }
+            let all = CreateRectRgn(0, 0, i16::MAX.into(), i16::MAX.into());
+            let mix = |rects: &[Rect], how: RGN_COMBINE_MODE| {
+                for r in rects {
+                    let one = CreateRectRgn(r.0, r.1, r.0 + r.2 as i32, r.1 + r.3 as i32);
+                    CombineRgn(Some(all), Some(all), Some(one), how);
+                    let _ = DeleteObject(one.into());
+                }
+            };
+            mix(&cut.holes, RGN_DIFF);
+            mix(&cut.over, RGN_OR);
+            SetWindowRgn(window, Some(all), true); // the region is the window's from now on
+        }
+    }
+    #[cfg(windows)]
+    pub fn raise(view: &WebView) {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+        let _ = unsafe { SetWindowPos(wry::WebViewExtWindows::hwnd(view), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+    pub fn redraw(_: &WebView) {}
+    #[cfg(not(windows))]
+    pub fn cut(_: &WebView, _: &Cut) {}
+    #[cfg(not(windows))]
+    pub fn raise(_: &WebView) {}
 }
 #[cfg(target_os = "linux")]
 pub use sys::pump;

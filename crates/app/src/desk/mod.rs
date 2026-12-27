@@ -129,6 +129,8 @@ pub struct Desk {
     keyboard: Option<Held>,
     ticks: u32,
     shown: bool,
+    /// How wide it is.
+    wide: Pixels,
     focus: FocusHandle,
     window: AnyWindowHandle,
 }
@@ -223,6 +225,7 @@ impl Desk {
             save_at: None,
             ticks: 0,
             shown: false,
+            wide: px(0.),
             focus: cx.focus_handle(),
             window: window.window_handle(),
         }
@@ -506,9 +509,15 @@ impl Desk {
             self.point();
         }
     }
-    /// Whether the editor is what the window shows.
-    pub fn show(&mut self, on: bool, locale: Locale, window: &Window, cx: &mut Context<Self>) {
+    /// What was over the editor has gone.
+    pub fn uncovered(&self) {
+        self.docks.redraw();
+    }
+    /// How wide the editor is, if it is what the window shows.
+    pub fn show(&mut self, wide: Option<Pixels>, locale: Locale, window: &Window, cx: &mut Context<Self>) {
         self.locale = locale;
+        let on = wide.is_some();
+        self.wide = wide.unwrap_or(self.wide);
         if std::mem::replace(&mut self.shown, on) != on && !on {
             self.close_menus(cx);
             self.place(PREVIEW, None, window);

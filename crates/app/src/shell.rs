@@ -9,11 +9,11 @@ use crate::settings::Settings;
 use crate::titlebar;
 use crate::tray::{Look, Pick, Tray};
 use crate::ui::*;
-use crate::web::{Ask, Panel, Place};
+use crate::web::{Ask, Cut, Hole, Panel, Place, Screen};
 use futures_util::StreamExt;
 use gpui::prelude::*;
 use gpui::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use studio_core::config::{self, Engine};
@@ -48,9 +48,14 @@ pub struct Shell {
     window: AnyWindowHandle,
     /// A page of ours in the panel is recording a shortcut.
     capturing_in_page: bool,
-    /// The broadcast editor, once its engine has started, and whether it is what shows.
+    /// The broadcast editor, once its engine has started.
     pub desk: Option<Entity<Desk>>,
-    pub editing: bool,
+    /// Where the panel's page has one of our screens.
+    hole: Option<Hole>,
+    /// How tall the settings were when the page was told.
+    settings_tall: Rc<Cell<f32>>,
+    /// Where the open list is: it may come out of the hole.
+    pub list_place: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Closed to the tray.
     hidden: bool,
     tray: Tray,
@@ -204,7 +209,9 @@ impl Shell {
             window: window.window_handle(),
             capturing_in_page: false,
             desk: None,
-            editing: false,
+            hole: None,
+            settings_tall: Rc::default(),
+            list_place: Rc::default(),
             hidden: false,
             tray,
             next_page: None,
@@ -242,7 +249,7 @@ impl Shell {
         cx.subscribe(&desk, |s, _, _: &desk::Settings, cx| s.open_studio_settings(cx)).detach();
         cx.subscribe(&desk, |s, _, ask: &Ask, cx| s.on_ask(ask.clone(), cx)).detach();
         cx.observe(&desk, |s, _, cx| {
-            if s.settings.open {
+            if s.shows(Screen::Settings) {
                 cx.notify();
             }
         })
@@ -257,6 +264,7 @@ impl Shell {
     fn reopen_panel(&mut self) {
         if let Some(panel) = self.panel.take() {
             self.next_page.get_or_insert_with(|| panel.at());
+            self.hole = None;
         }
     }
 
@@ -306,7 +314,7 @@ impl Shell {
                     panel.set_session(None);
                 }
                 self.linking = None;
-                (self.settings.open, self.editing) = (false, false);
+                self.hole = None;
                 if let Some(desk) = &self.desk {
                     desk.update(cx, |d, cx| d.signed(cx));
                 }
@@ -372,7 +380,6 @@ impl Shell {
 
     /// A page of the panel, as soon as it shows.
     pub fn open_page(&mut self, path: &str) {
-        (self.settings.open, self.editing) = (false, false);
         match self.panel.borrow().as_ref() {
             Some(panel) => panel.load(&format!("{}{path}", self.place.web)),
             None => self.next_page = Some(path.to_owned()),
@@ -442,23 +449,126 @@ impl Shell {
                 let studio = self.studio.clone();
                 tokio::spawn(async move { studio.refresh_locale(true).await });
             }
-            Ask::Settings => self.open_settings(cx),
-            Ask::Editor if self.desk.is_none() => {}
-            Ask::Editor => {
-                self.editing = self.state.view == View::Panel;
-                self.with_window(cx, |s, window, cx| {
-                    if let Some(desk) = &s.desk {
-                        desk.update(cx, |d, cx| d.focus(window, cx));
-                    }
-                });
-                self.web(Panel::back); // the page it was opened from, for when it closes
-                cx.notify();
-            }
+            Ask::Hole(hole) => self.on_hole(hole, cx),
             Ask::Nav(Nav::SignIn, _) => self.studio.session_gone(),
             Ask::Nav(Nav::External, url) => cx.open_url(&url),
             Ask::Nav(Nav::Link, url) => self.link(url, cx),
             Ask::Nav(..) => {}
         }
+    }
+
+    /// Whether that is what the panel's page shows.
+    pub fn shows(&self, screen: Screen) -> bool {
+        self.hole.as_ref().is_some_and(|h| h.screen == screen)
+    }
+    fn on_hole(&mut self, hole: Option<Hole>, cx: &mut Context<Self>) {
+        let was = self.hole.as_ref().map(|h| h.screen);
+        let is = hole.as_ref().map(|h| h.screen);
+        let covers = |h: &Option<Hole>| h.as_ref().map_or(0, |h| h.over.len());
+        let uncovered = covers(&hole) < covers(&self.hole);
+        self.hole = hole;
+        if uncovered {
+            // Once the page has drawn itself without it.
+            cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                let _ = this.update(cx, |s, cx| s.desk.as_ref().map(|d| d.read(cx).uncovered()));
+            })
+            .detach();
+        }
+        if was != is {
+            self.menu = None;
+            self.settings_tall.set(0.);
+            if self.settings.capturing.take().is_some() {
+                self.bind_hotkeys(cx);
+            }
+            match is {
+                Some(Screen::Settings) => self.settings_shown(cx),
+                Some(Screen::Editor) => self.with_window(cx, |s, window, cx| {
+                    if let Some(desk) = &s.desk {
+                        desk.update(cx, |d, cx| d.focus(window, cx));
+                    }
+                }),
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// The panel, and through it the screen of ours that its page has. `room`: what there is under the title bar.
+    fn panel_screen(&mut self, room: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let hole = self.hole.clone();
+        let wide = f32::from(room.width);
+        // The page's pixels to ours.
+        let k = hole.as_ref().map_or(1., |h| wide / h.wide);
+        let put = |r: [f32; 4]| Bounds::new(point(px(r[0] * k), px(r[1] * k)), size(px(r[2] * k), px(r[3] * k)));
+        let seen = hole.as_ref().map(|h| put(h.seen));
+        let over: Vec<_> = hole.iter().flat_map(|h| &h.over).map(|r| put(*r)).collect();
+        // Narrower than this the page is a phone's, with no menu at its side.
+        const DESKTOP: f32 = 1026.;
+        let zoom = if self.shows(Screen::Editor) && wide < DESKTOP { wide / DESKTOP } else { 1. };
+
+        self.list_place.set(None);
+        let (panel, list) = (self.panel.clone(), self.list_place.clone());
+        let page = canvas(
+            |_, _, _| {},
+            // Once everything has its place, the open list too.
+            move |b, (), window, _| {
+                let scale = window.scale_factor();
+                let n = |v: Pixels| (f32::from(v) * scale).round() as i32;
+                let rect = |r: Bounds<Pixels>| (n(r.left()), n(r.top()), (n(r.right()) - n(r.left())).max(0) as u32, (n(r.bottom()) - n(r.top())).max(0) as u32);
+                if let Some(panel) = panel.borrow_mut().as_mut() {
+                    panel.place(rect(b));
+                    panel.zoom(zoom.into());
+                    let list = list.get().map(|l| Bounds::new(l.origin - b.origin, l.size));
+                    let cut = Cut { holes: seen.into_iter().chain(list.filter(|_| seen.is_some())).map(rect).collect(), over: over.iter().copied().map(rect).collect() };
+                    panel.cut(cut);
+                }
+            },
+        )
+        .size_full();
+
+        let screen = hole.and_then(|h| {
+            let (at, seen) = (put(h.at), put(h.seen));
+            let inside = match h.screen {
+                Screen::Editor => div().size_full().child(self.desk.clone()?),
+                Screen::Settings => {
+                    let (panel, told) = (self.panel.clone(), self.settings_tall.clone());
+                    let measure = canvas(
+                        move |b, _, _| {
+                            let tall = (f32::from(b.size.height) / k).ceil();
+                            if told.replace(tall) != tall
+                                && let Some(panel) = panel.borrow().as_ref()
+                            {
+                                panel.settings_height(tall);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    );
+                    div()
+                        .w_full()
+                        .on_scroll(cx.listener(|s, e: &ScrollEvent, window, _| {
+                            let by = e.delta.pixel_delta(window.line_height());
+                            s.web(|w| w.scroll(-f32::from(by.x), -f32::from(by.y)));
+                        }))
+                        .child(self.settings(window, cx))
+                        .child(measure.absolute().inset_0())
+                }
+            };
+            let inside = inside.absolute().left(at.left() - seen.left()).top(at.top() - seen.top()).w(at.size.width);
+            let inside = if h.screen == Screen::Editor { inside.h(at.size.height) } else { inside };
+            Some(
+                div()
+                    .absolute()
+                    .left(seen.left())
+                    .top(seen.top())
+                    .w(seen.size.width)
+                    .h(seen.size.height)
+                    .overflow_hidden()
+                    .bg(rgb(if h.screen == Screen::Editor { INK } else { h.back }))
+                    .child(inside),
+            )
+        });
+        div().relative().size_full().child(page).children(screen)
     }
 
     /// An account is linked in the system's browser.
@@ -612,33 +722,18 @@ impl Render for Shell {
             self.ensure_panel(window, cx);
         }
         if let Some(panel) = self.panel.borrow_mut().as_mut() {
-            panel.show(in_panel && !self.settings.open && !self.editing && !self.hidden);
+            panel.show(in_panel && !self.hidden);
         }
-        let editing = in_panel && self.editing && !self.settings.open;
+        let room = size(window.viewport_size().width, window.viewport_size().height - px(titlebar::HEIGHT));
+        let editor = self.hole.as_ref().filter(|h| h.screen == Screen::Editor && in_panel && !self.hidden).map(|h| room.width * (h.at[2] / h.wide));
         if let Some(desk) = &self.desk {
-            desk.update(cx, |d, cx| d.show(editing && !self.hidden, self.state.locale, window, cx));
+            desk.update(cx, |d, cx| d.show(editor, self.state.locale, window, cx));
         }
         let screen = match self.state.view {
             View::Loading => div().into_any_element(),
             View::SignIn => self.signin(window, cx).into_any_element(),
             View::Onboarding => self.onboarding(window, cx).into_any_element(),
-            View::Panel if self.settings.open => self.settings(window, cx).into_any_element(),
-            View::Panel if editing => div().size_full().children(self.desk.clone()).into_any_element(),
-            View::Panel => {
-                let panel = self.panel.clone();
-                canvas(
-                    move |b, window, _| {
-                        let k = window.scale_factor();
-                        let p = |v: Pixels| (f32::from(v) * k).round();
-                        if let Some(panel) = panel.borrow_mut().as_mut() {
-                            panel.place((p(b.origin.x) as i32, p(b.origin.y) as i32, p(b.size.width) as u32, p(b.size.height) as u32));
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .size_full()
-                .into_any_element()
-            }
+            View::Panel => self.panel_screen(room, window, cx).into_any_element(),
         };
         div()
             .key_context("Shell")
@@ -647,11 +742,16 @@ impl Render for Shell {
             .on_action(cx.listener(|s, _: &Escape, _, cx| {
                 if s.settings.capturing.take().is_some() {
                     s.bind_hotkeys(cx);
-                } else if s.menu.take().is_none() {
-                    s.settings.open = false;
+                } else {
+                    s.menu = None;
                 }
                 cx.notify();
             }))
+            // From the page around our screens, or one of the docks.
+            .capture_any_mouse_down(|_, window, cx| {
+                let focus = native::focus(window);
+                cx.spawn(async move |_| focus()).detach();
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -660,6 +760,6 @@ impl Render for Shell {
             .font_family(FONT)
             .text_size(px(15.))
             .child(self.titlebar(window, cx))
-            .child(div().w_full().h(window.viewport_size().height - px(titlebar::HEIGHT)).child(screen))
+            .child(div().w_full().h(room.height).child(screen))
     }
 }

@@ -54,7 +54,9 @@ impl Frames {
             return self.ask(&url).await;
         }
         let path = match url.path().trim_start_matches('/') {
+            // Screens of the app: their frames are only the room for them.
             "settings.html" => "app-settings.html",
+            "studio.html" => "app-studio.html",
             path => path,
         };
         let file = if is_file_name(path) { tokio::fs::read(self.assets.join(path)).await.ok() } else { None };
