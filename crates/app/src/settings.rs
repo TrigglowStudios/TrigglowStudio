@@ -155,6 +155,10 @@ impl Shell {
             Tab::Hotkeys => self.settings_hotkeys(cx),
             Tab::General => self.settings_general(cx),
         };
+        // What had the keyboard may be gone (a button that was pressed): Escape still closes this.
+        if self.settings.capturing.is_none() && window.focused(cx).is_none() {
+            window.focus(&self.settings.keys, cx);
+        }
         div().id("settings").size_full().overflow_y_scroll().when(self.settings.capturing.is_none(), |d| d.track_focus(&self.settings.keys)).child(
             div()
                 .w_full()

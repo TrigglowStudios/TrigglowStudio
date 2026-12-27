@@ -3,6 +3,7 @@ use crate::desk::Desk;
 use crate::desk::form::{Write, choice, number, number_box, pick_paths, text_box, tick};
 use crate::desk::output::{Choices, OUTPUT_KEYS};
 use crate::field::Field;
+use crate::import_card::Bring;
 use crate::shell::Shell;
 use crate::ui::*;
 use crate::widgets::*;
@@ -26,6 +27,7 @@ pub struct Tab {
     server: Entity<Field>,
     key: Entity<Field>,
     key_wrong: bool,
+    pub bring: Bring,
     /// The scenes and sources whose shortcuts are in sight.
     unfolded: BTreeSet<String>,
 }
@@ -39,6 +41,7 @@ impl Tab {
             server: cx.new(|cx| Field::new("", 500, window, cx)),
             key: cx.new(|cx| Field::new("", 512, window, cx).secret()),
             key_wrong: false,
+            bring: Bring::default(),
             unfolded: BTreeSet::new(),
         }
     }
@@ -124,6 +127,7 @@ impl Shell {
     pub fn look_at_studio(&mut self, cx: &mut Context<Self>) {
         let Some(desk) = &self.desk else { return };
         self.settings.studio.choices = desk.read(cx).choices();
+        self.look_for_scenes(cx);
         let studio = self.studio.clone();
         self.work(async move { studio.targets().await }, cx, |s, targets, _| s.settings.studio.targets = Some(targets));
     }
@@ -147,8 +151,9 @@ impl Shell {
         };
         let (video, audio) =
             (video.children(again(restart.0, "again-canvas", "studio.canvas.restart", cx)), audio.children(again(restart.1, "again-sound", "studio.audioRestart", cx)));
-        let (profiles, target, keys, shortcuts) = (self.profiles_card(window, cx), self.target_card(window, cx), self.keys_card(window, cx), self.shortcut_cards(cx));
-        div().child(profiles).child(target).child(keys).child(stream).child(video).child(audio).child(record).child(transition).child(advanced).children(shortcuts)
+        let (import, profiles, target, keys, shortcuts) =
+            (self.import_card(window, cx), self.profiles_card(window, cx), self.target_card(window, cx), self.keys_card(window, cx), self.shortcut_cards(cx));
+        div().child(import).child(profiles).child(target).child(keys).child(stream).child(video).child(audio).child(record).child(transition).child(advanced).children(shortcuts)
     }
 
     fn profiles_card(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

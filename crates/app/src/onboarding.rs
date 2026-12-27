@@ -16,11 +16,13 @@ enum Step {
     Welcome,
     Account,
     Engine,
+    /// The scenes of OBS or Streamlabs, if there are.
+    Import,
     Obs,
     Overlays,
     Done,
 }
-const STEPS: [Step; 6] = [Step::Welcome, Step::Account, Step::Engine, Step::Obs, Step::Overlays, Step::Done];
+const STEPS: [Step; 7] = [Step::Welcome, Step::Account, Step::Engine, Step::Import, Step::Obs, Step::Overlays, Step::Done];
 
 #[derive(Default)]
 pub struct Onboarding {
@@ -82,6 +84,7 @@ impl Shell {
     fn steps(&self) -> Vec<Step> {
         let there = |s: &Step| match s {
             Step::Engine => self.state.offers_engine,
+            Step::Import => self.own_engine() && self.desk.is_some() && self.settings.studio.bring.any(),
             Step::Obs | Step::Overlays => !self.own_engine(),
             _ => true,
         };
@@ -143,7 +146,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn onboarding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn onboarding(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let o = &self.onboarding;
         let steps = self.steps();
         let at = steps.iter().position(|s| *s == o.step).unwrap_or(0);
@@ -161,6 +164,7 @@ impl Shell {
             Step::Welcome => self.step_welcome(),
             Step::Account => self.step_account(cx),
             Step::Engine => self.step_head("engine").child(self.engines(cx)),
+            Step::Import => self.step_head("import").child(self.import_form(true, window, cx)).child(hint(self.t("onb.import.later")).mt(px(14.))),
             Step::Obs => self.step_obs(cx),
             Step::Overlays => self.step_overlays(cx),
             Step::Done => self.step_done(),

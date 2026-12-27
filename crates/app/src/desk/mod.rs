@@ -25,7 +25,7 @@ use studio_core::locale::Locale;
 use studio_core::studio::editor::{Editor, Transform};
 use studio_core::studio::mouse::{Cursor, Keys, Mouse, Region};
 pub use studio_core::studio::scenes::HERE;
-use studio_core::studio::scenes::{Collection, DefaultNames, Size, canvas_for, default_collection};
+use studio_core::studio::scenes::{Collection, DefaultNames, Size, canvas_for, default_collection, rescale_collection};
 use studio_core::studio::settings::{Broadcast, size_of};
 use studio_core::texts::{tr, tr_with};
 
@@ -416,7 +416,36 @@ impl Desk {
             eprintln!("[scenes] {e}");
         }
         let canvas = self.editor.collection.canvas;
-        self.editor = Editor::new(self.files.read(canvas).unwrap_or_else(|| starter(self.locale, canvas)), HERE);
+        self.replace(self.files.read(canvas).unwrap_or_else(|| starter(self.locale, canvas)), cx);
+    }
+
+    /// The kinds of source the engine can make.
+    pub fn kinds(&self) -> std::collections::HashSet<String> {
+        self.engine.as_ref().map(|e| e.kinds().clone()).unwrap_or_default()
+    }
+    /// Scenes from another program take the place of these, which are kept.
+    pub fn take_import(&mut self, new: Collection, cx: &mut Context<Self>) -> bool {
+        if self.busy() {
+            return false;
+        }
+        if let Err(e) = self.files.keep_backup(&self.editor.collection) {
+            eprintln!("[scenes] {e}");
+            return false;
+        }
+        self.replace(new, cx);
+        self.read_settings(cx);
+        true
+    }
+    pub fn has_backup(&self) -> bool {
+        self.files.read_backup(self.editor.collection.canvas).is_some()
+    }
+    /// Back to the scenes from before the import.
+    pub fn undo_import(&mut self, cx: &mut Context<Self>) -> bool {
+        let old = self.files.read_backup(self.editor.collection.canvas).filter(|_| !self.busy());
+        old.map(|c| self.replace(c, cx)).is_some()
+    }
+    fn replace(&mut self, new: Collection, cx: &mut Context<Self>) {
+        self.editor = Editor::new(rescale_collection(new, self.editor.collection.canvas), HERE);
         self.mouse = Mouse::default();
         self.seat.forget();
         self.changed(cx);

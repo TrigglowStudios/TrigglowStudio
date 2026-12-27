@@ -247,6 +247,7 @@ impl Shell {
         })
         .detach();
         self.desk = Some(desk);
+        self.look_for_scenes(cx);
         self.reopen_panel();
         self.refresh(cx);
     }
@@ -616,7 +617,7 @@ impl Render for Shell {
         let screen = match self.state.view {
             View::Loading => div().into_any_element(),
             View::SignIn => self.signin(cx).into_any_element(),
-            View::Onboarding => self.onboarding(cx).into_any_element(),
+            View::Onboarding => self.onboarding(window, cx).into_any_element(),
             View::Panel if self.settings.open => self.settings(window, cx).into_any_element(),
             View::Panel if editing => div().size_full().children(self.desk.clone()).into_any_element(),
             View::Panel => {

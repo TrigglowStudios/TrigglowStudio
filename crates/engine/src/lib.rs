@@ -353,6 +353,11 @@ impl Engine {
         true
     }
 
+    /// The kinds of source it can make.
+    pub fn kinds(&self) -> &HashSet<String> {
+        &self.kinds
+    }
+
     /// `<web>/overlay/<id>`; None when signed out.
     pub fn set_overlays(&mut self, base: Option<String>) {
         self.overlays = base;
