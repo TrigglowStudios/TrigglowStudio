@@ -475,6 +475,7 @@ impl Shell {
             .child(f.tick("dynamicBitrate", "studio.dynamicBitrate"))
             .when(cfg!(windows), |c| c.child(f.tick("lowLatency", "studio.lowLatency")).child(f.tick("networkOptimizations", "studio.networkOptimizations")))
             .child(two().child(f.pick("bindIP", "studio.bindIP", [usual].into_iter().chain(ways))).children(priority))
+            .when(cfg!(windows), |c| c.child(f.tick("discordStreamerMode", "studio.discordStreamer")).child(hint(self.t("studio.discordStreamer.hint"))))
     }
 
     // ---- Shortcuts

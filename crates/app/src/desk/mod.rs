@@ -3,6 +3,7 @@
 pub mod advise;
 mod delay;
 mod dialog;
+pub mod discord;
 mod docks;
 pub mod form;
 mod menu;
@@ -91,6 +92,7 @@ pub struct Desk {
     projectors: Vec<projectors::Projector>,
     // After its displays.
     engine: Option<Engine>,
+    stand_in: Option<discord::StandIn>,
     pub power: Power,
     docks: Docks,
     studio: Studio,
@@ -196,6 +198,7 @@ impl Desk {
             screens: Default::default(),
             projectors: Vec::new(),
             engine: None,
+            stand_in: None,
             power: Power::Starting,
             seat: seat::Mine::new(studio.seat()),
             docks: Docks::new(web, studio.docks_away()),
@@ -262,6 +265,11 @@ impl Desk {
                 engine.set_overlays(self.studio.overlay_base());
                 self.engine = Some(engine);
                 self.power = Power::On;
+                // Discord only looks at the programs' names on Windows.
+                if cfg!(windows) && self.settings.discord_streamer_mode {
+                    let started = std::env::current_exe().and_then(|exe| discord::StandIn::start(&exe, &self.studio.data_dir().join("discord")));
+                    self.stand_in = started.map_err(|e| eprintln!("[discord] {e}")).ok();
+                }
                 set_priority(self.settings.process_priority);
                 if self.settings.disable_ducking {
                     set_ducking(false);
@@ -284,6 +292,7 @@ impl Desk {
         self.close_projectors(cx);
         self.screens = Default::default();
         self.engine = None;
+        self.stand_in = None;
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

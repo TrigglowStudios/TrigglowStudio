@@ -64,6 +64,9 @@ fn bundled(path: &str) -> PathBuf {
 }
 
 fn main() {
+    if desk::discord::stood_in() {
+        return;
+    }
     let site = site();
     if !site.trust.trusts(&site.web) || !site.trust.trusts(&site.api) {
         eprintln!("[studio] not one of ours: {} {}", site.web, site.api);
