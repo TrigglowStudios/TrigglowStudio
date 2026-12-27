@@ -66,3 +66,14 @@ test('updates an existing browser dock with new URL without duplicating', () => 
   assert.equal(out.includes('old.url'), false);
 });
 
+test('keeps the other docks when a title has quotes (OBS escapes backslashes in user.ini)', () => {
+  // As OBS 30 saves it.
+  const initial = '[BasicWindow]\nExtraBrowserDocks=[{"title": "Mi \\\\"chat\\\\"", "url": "https://example.com"}, {"title": "Otro", "url": "https://example.org"}]\n';
+  const out = withBrowserDock(initial, 'Trigglow Chat', 'https://new.url');
+  assert.equal(out, '[BasicWindow]\nExtraBrowserDocks=[{"title":"Mi \\\\"chat\\\\"","url":"https://example.com"},{"title":"Otro","url":"https://example.org"},{"title":"Trigglow Chat","url":"https://new.url"}]\n');
+  assert.equal(withBrowserDock(out, 'Trigglow Chat', 'https://new.url'), out);
+});
+
+test('never writes over a list of docks it cannot read', () => {
+  assert.throws(() => withBrowserDock('[BasicWindow]\nExtraBrowserDocks=[{"title":\n', 'Trigglow Chat', 'https://new.url'));
+});

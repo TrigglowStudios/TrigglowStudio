@@ -1,0 +1,213 @@
+# The Rust version of Trigglow Studio: checks, tests on a real Windows with a real OBS, and its installers.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.*", "assets/**", "packaging/**", "scripts/*.mjs", "installer.nsh", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.*", "assets/**", "packaging/**", "scripts/*.mjs", "installer.nsh", ".github/workflows/rust.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libxkbcommon-x11-dev
+      - run: cargo test -p studio-core -p studio-services -p studio-engine -p trigglow-studio --locked
+      - run: cargo clippy -p studio-core -p studio-services -p studio-engine -p trigglow-studio --all-targets --locked -- -D warnings
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-windows-
+      - run: cargo test -p studio-core -p studio-services -p studio-engine -p trigglow-studio --locked
+      - run: cargo build --workspace --locked
+      - name: Get OBS (pinned)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://cdn-fastly.obsproject.com/downloads/OBS-Studio-32.1.0-Windows-x64.zip -OutFile obs.zip
+          if ((Get-FileHash obs.zip).Hash -ne '7C742F250DC1355CA4A7CCFBCD07A1B63F53EA46F4E052BCE2426D8D324EE90D') { throw 'obs.zip: wrong SHA-256' }
+          Expand-Archive obs.zip obs
+      - name: Drive a real OBS
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse obs obs-driven
+          $cfg = "$PWD/obs-driven/config/obs-studio"
+          New-Item -ItemType Directory shots, "$cfg/plugin_config/obs-websocket", "$cfg/basic/profiles/T", rec | Out-Null
+          "[General]`nFirstRun=true`n[Basic]`nProfile=T`nProfileDir=T`nSceneCollection=T`nSceneCollectionFile=T" | Set-Content "$cfg/user.ini", "$cfg/global.ini"
+          "[General]`nName=T`n[Output]`nMode=Simple`n[SimpleOutput]`nFilePath=$($PWD.Path.Replace('\', '/'))/rec`nRecRB=true`nRecRBTime=20`nRecQuality=Small`nRecEncoder=x264`nStreamEncoder=x264" | Set-Content "$cfg/basic/profiles/T/basic.ini"
+          '{"alerts_enabled":false,"auth_required":true,"first_load":false,"server_enabled":true,"server_password":"prueba123","server_port":4477}' | Set-Content "$cfg/plugin_config/obs-websocket/config.json"
+          $p = Start-Process "$PWD/obs-driven/bin/64bit/obs64.exe" '--portable --multi --disable-shutdown-check --disable-updater' -WorkingDirectory "$PWD/obs-driven/bin/64bit" -PassThru
+          foreach ($i in 1..40) { Start-Sleep 1; if (Get-NetTCPConnection -LocalPort 4477 -State Listen -ErrorAction SilentlyContinue) { break } }
+          Start-Sleep 3
+          $env:TRIGGLOW_TEST_OBS = '4477:prueba123'
+          cargo test -p studio-services --locked -- --ignored --nocapture drives_a_real_obs
+          $code = $LASTEXITCODE
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/shots/obs.png")
+          Copy-Item "$cfg/logs/*.txt" shots -ErrorAction SilentlyContinue
+          # The app next to it: its first setup, on a real Windows.
+          $env:APPDATA = "$PWD/appdata"
+          $app = Start-Process target/debug/trigglow-studio.exe -PassThru -RedirectStandardError shots/app.log
+          Start-Sleep 12
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/shots/app.png")
+          if ($app.HasExited) { Write-Host "the app closed: $($app.ExitCode)"; $code = 1 } else {
+            $app | Format-Table Name, WorkingSet64, CPU
+            # Closed, it stays in the tray; opened again, the same one comes back.
+            $app.CloseMainWindow() | Out-Null; Start-Sleep 2; $app.Refresh()
+            Write-Host "closed: running $(-not $app.HasExited), window $($app.MainWindowHandle)"
+            if ($app.HasExited -or $app.MainWindowHandle -ne 0) { $code = 1 }
+            $again = Start-Process target/debug/trigglow-studio.exe -PassThru; $null = $again.Handle
+            if (-not $again.WaitForExit(15000)) { Write-Host 'a second one stayed open'; Stop-Process $again; $code = 1 }
+            Start-Sleep 2; $app.Refresh()
+            Write-Host "opened again: window $($app.MainWindowHandle)"
+            if ($app.MainWindowHandle -eq 0) { $code = 1 }
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$PWD/shots/app-again.png")
+            Stop-Process $app
+          }
+          Get-Content shots/app.log -Tail 40
+          # Signed in on a pretend Trigglow: the panel, and the app's own pages inside it.
+          Add-Type -AssemblyName System.Security
+          $data = "$env:APPDATA/Trigglow Studio"
+          $sealed = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('tok'), $null, 'CurrentUser')
+          [IO.File]::WriteAllText("$data/session", "dpapi:$([Convert]::ToBase64String($sealed))")
+          [IO.File]::WriteAllText("$data/config.json", '{"onboarded":true}')
+          $env:TRIGGLOW_WEB_URL = $env:TRIGGLOW_API_URL = 'http://localhost:5199'
+          $web = Start-Process node scripts/pretend-trigglow.mjs -PassThru -RedirectStandardOutput shots/panel-web.log
+          $app = Start-Process target/debug/trigglow-studio.exe -PassThru -RedirectStandardError shots/panel.log
+          Start-Sleep 20
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/shots/panel.png")
+          # Closing it leaves it in the tray, with the panel alive.
+          $app.Refresh(); $app.CloseMainWindow() | Out-Null; Start-Sleep 3; $app.Refresh()
+          "with a panel, closed: running $(-not $app.HasExited)"
+          if ($app.HasExited) { $code = 1 }
+          Stop-Process $app, $web -ErrorAction SilentlyContinue
+          Get-Content shots/panel.log, shots/panel-web.log -Tail 60
+          $said = Get-Content shots/panel-web.log -Raw
+          foreach ($must in 'chat-tools.html {"type":"trigglow:obs-docks-status-result"', 'clip-toast-url-result","url":"http', '"status":"invalid_url"', 'other site: /clip blocked, /ask? blocked') {
+            if (-not $said.Contains($must)) { Write-Host "missing: $must"; $code = 1 }
+          }
+          Stop-Process $p -ErrorAction SilentlyContinue
+          exit $code
+      - name: Show, record, encode and delay with the engine
+        shell: pwsh
+        run: |
+          node scripts/fetch-engine.mjs
+          $env:TRIGGLOW_OBS_DIR = "$PWD/vendor/engine"
+          $env:TRIGGLOW_TEST_SHOTS = "$PWD/shots/engine"
+          $artifacts = cargo test -p studio-engine --locked --no-run --message-format=json | ForEach-Object {
+            try { $message = $_ | ConvertFrom-Json } catch { return }
+            if ($message.reason -eq 'compiler-artifact' -and $message.target.name -eq 'real') { $message.executable }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = $artifacts | Where-Object { $_ } | Select-Object -Last 1
+          if (-not $test) { throw 'Cargo did not report the studio-engine real test executable' }
+          Copy-Item vendor/engine/bin/64bit/obs-ffmpeg-mux.exe (Split-Path $test)
+          # One engine per program.
+          foreach ($one in 'shows_records_and_streams', 'goes_out_later') {
+            & $test $one --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Show the editor and the settings inside the panel
+        shell: pwsh
+        run: |
+          # The page's sidebar and its menus stay in sight, and what the app draws is seen between them.
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Security
+          $env:APPDATA = "$PWD/appdata-studio"
+          $env:TRIGGLOW_OBS_DIR = "$PWD/vendor/engine"
+          $env:TRIGGLOW_WEB_URL = $env:TRIGGLOW_API_URL = 'http://localhost:5199'
+          $data = "$env:APPDATA/Trigglow Studio"
+          New-Item -ItemType Directory $data | Out-Null
+          $sealed = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('tok'), $null, 'CurrentUser')
+          [IO.File]::WriteAllText("$data/session", "dpapi:$([Convert]::ToBase64String($sealed))")
+          [IO.File]::WriteAllText("$data/config.json", '{"onboarded":true,"prefs":{"engine":"studio","studioAccess":true}}')
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $code = 0
+          foreach ($one in @('editor', '/app/studio'), @('settings', '/app/settings?tab=desktop')) {
+            $env:START = $one[1]
+            $web = Start-Process node scripts/pretend-trigglow.mjs -PassThru -RedirectStandardOutput "shots/$($one[0])-web.log"
+            $app = Start-Process target/debug/trigglow-studio.exe -PassThru -RedirectStandardError "shots/$($one[0]).log"
+            Start-Sleep 25
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$PWD/shots/$($one[0]).png")
+            $seen = @{ '10,122,85' = 0; '194,65,12' = 0; '29,26,33' = 0 }
+            for ($x = 0; $x -lt $bmp.Width; $x += 4) { for ($y = 0; $y -lt $bmp.Height; $y += 4) {
+              $c = $bmp.GetPixel($x, $y); $k = "$($c.R),$($c.G),$($c.B)"; if ($seen.ContainsKey($k)) { $seen[$k]++ }
+            } }
+            $app.Refresh()
+            "$($one[0]): running $(-not $app.HasExited), sidebar $($seen['10,122,85']), menu $($seen['194,65,12']), the app's cards $($seen['29,26,33'])"
+            if ($app.HasExited -or $seen['10,122,85'] -lt 500 -or $seen['194,65,12'] -lt 500 -or $seen['29,26,33'] -lt 500) { $code = 1 }
+            Stop-Process $app, $web -ErrorAction SilentlyContinue
+            Wait-Process $app.Id, $web.Id -Timeout 10 -ErrorAction SilentlyContinue
+            Get-Content "shots/$($one[0]).log" -Tail 20
+          }
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-shots
+          path: shots
+
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu there is: what is built there runs on the newer ones.
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-installers-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-installers-${{ matrix.os }}-
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libxkbcommon-x11-dev rpm libarchive-tools
+      - run: node scripts/package.mjs
+      - name: Update the Electron app to this one
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/try-update.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            release/Trigglow-*
+            release/latest*.yml
+            shots

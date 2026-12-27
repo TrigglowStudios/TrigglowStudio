@@ -1,0 +1,13 @@
+# The broadcast engine: OBS's libobs, loaded when it is needed, showing what the editor says.
+[package]
+name = "studio-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-core = { path = "../core" }
+libloading = "0.8"
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }

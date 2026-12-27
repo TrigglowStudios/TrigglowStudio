@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Cut a desktop app release:  pnpm release <patch|minor|major|x.y.z> [--push]
+ * Cut a desktop app release:  pnpm release <patch|minor|major|x.y.z|x.y.z-beta.n> [--push]
  *
  * Bumps package.json, commits only that file and tags `desktop-vX.Y.Z`. Pushing the tag is what starts
  * the Release GitHub workflow (builds the installers and publishes the release; installed apps then pick it
  * up through the API's update feed). Without --push it only prints the two commands to run.
+ * From 2.0.0 on the app is the Rust one, so Cargo.toml and Cargo.lock take the version too.
+ * A -beta.n is a trial for invited people: nobody is offered it, and it has no CHANGELOG entry.
  * It also writes the CHANGELOG entry from the feat/fix commits since the last release, committed with the version bump.
  */
 import { execFileSync } from 'node:child_process';
@@ -19,12 +21,12 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 
 /** Pure: next version for a bump keyword or an explicit x.y.z. */
 export function nextVersion(current, bump) {
-  if (/^\d+\.\d+\.\d+$/.test(bump)) return bump;
-  const [maj, min, pat] = current.split('.').map(Number);
+  if (/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(bump)) return bump;
+  const [maj, min, pat] = current.split('-')[0].split('.').map(Number);
   if (bump === 'major') return `${maj + 1}.0.0`;
   if (bump === 'minor') return `${maj}.${min + 1}.0`;
   if (bump === 'patch') return `${maj}.${min}.${pat + 1}`;
-  throw new Error('Use patch, minor, major or an explicit x.y.z');
+  throw new Error('Use patch, minor, major or an explicit x.y.z (or x.y.z-beta.n)');
 }
 
 /** Pure: CHANGELOG section from conventional-commit subjects (feat → Added, fix → Fixed; the rest is noise). */
@@ -60,6 +62,18 @@ export function withReleaseEntry(log, version, date, entry) {
   return at < 0 ? `${log}${nl}${entry.replace(/\n/g, nl)}` : `${log.slice(0, at + nl.length)}${entry.replace(/\n/g, nl)}${log.slice(at + nl.length)}`;
 }
 
+function writeChangelog(version) {
+  const prev = git('tag', '--list', 'desktop-v*', '--sort=-v:refname').split('\n').find((t) => !t.includes('-beta'));
+  const range = prev ? [`${prev}..HEAD`] : [];
+  const subjects = git('log', ...range, '--format=%s').split('\n').filter(Boolean);
+  const date = new Date().toISOString().slice(0, 10);
+  const entry = changelogEntry(version, date, subjects);
+  const log = readFileSync(changelogPath, 'utf8');
+  const next = withReleaseEntry(log, version, date, entry);
+  writeFileSync(changelogPath, next);
+  console.log(next === log ? `CHANGELOG already has [${version}]: kept as written.` : `CHANGELOG updated for ${version}.`);
+}
+
 function main() {
   const [bump, flag] = process.argv.slice(2);
   if (!bump) throw new Error('Usage: pnpm release <patch|minor|major|x.y.z> [--push]');
@@ -84,17 +98,20 @@ function main() {
   pkg.version = version;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
 
-  const prev = git('tag', '--list', 'desktop-v*', '--sort=-v:refname').split('\n')[0];
-  const range = prev ? [`${prev}..HEAD`] : [];
-  const subjects = git('log', ...range, '--format=%s').split('\n').filter(Boolean);
-  const date = new Date().toISOString().slice(0, 10);
-  const entry = changelogEntry(version, date, subjects);
-  const log = readFileSync(changelogPath, 'utf8');
-  const next = withReleaseEntry(log, version, date, entry);
-  writeFileSync(changelogPath, next);
-  console.log(next === log ? `CHANGELOG already has [${version}]: kept as written.` : `CHANGELOG updated for ${version}.`);
+  const files = ['package.json'];
+  if (Number(version.split('.')[0]) >= 2) {
+    const cargoPath = join(root, 'Cargo.toml');
+    writeFileSync(cargoPath, readFileSync(cargoPath, 'utf8').replace(/^version = ".*"/m, `version = "${version}"`));
+    execFileSync('cargo', ['update', '--workspace'], { cwd: root, stdio: 'inherit' });
+    files.push('Cargo.toml', 'Cargo.lock');
+  }
 
-  const files = ['package.json', 'CHANGELOG.md'];
+  const beta = version.includes('-');
+  if (!beta) {
+    writeChangelog(version);
+    files.push('CHANGELOG.md');
+  }
+
   git('add', ...files);
   // Commit ONLY the version + changelog, whatever else is staged or modified in the working tree.
   git('commit', '-m', `chore: release ${version}`, '--', ...files);
