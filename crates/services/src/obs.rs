@@ -751,7 +751,14 @@ impl ObsLink {
                 }
                 sleep(Duration::from_millis(250)).await;
             }
-            self.start_replay_buffer().await?;
+            // While its window still has it as stopping, OBS says yes and does nothing.
+            for _ in 0..10 {
+                self.start_replay_buffer().await?;
+                sleep(Duration::from_millis(400)).await;
+                if self.active("GetReplayBufferStatus").await? {
+                    break;
+                }
+            }
         }
         Ok(())
     }
